@@ -8,7 +8,6 @@ import type {
   Trace,
   TraceCanonicalisationService,
   TraceSummaryData,
-  TraceWithGuardrail,
   TracesForProjectResult,
 } from "@langwatch/trace-contract";
 
@@ -18,11 +17,7 @@ import {
   traceSpansBatchResolverMisalignedError,
 } from "#rules/trace-spans-batch-resolver-contract-error.rules";
 
-import {
-  mapClickHouseEvaluationToTraceEvaluation,
-  mapTraceEvaluationsToLegacyEvaluations,
-  type ClickHouseEvaluationRunRow,
-} from "../../../rules/trace-evaluation-mapping.rules.ts";
+import { mapTraceEvaluationsToLegacyEvaluations } from "../../../rules/trace-evaluation-mapping.rules.ts";
 import type { ResolvedTraceSpans } from "../../../services/trace-offload-resolution.service.ts";
 import {
   applyEventProtections,
@@ -32,9 +27,15 @@ import {
 import type {
   ResolveTraceSpansBatchFn,
   ResolveTraceSpansFn,
+  SpanAnalyticsFloorFor,
   TraceLegacyReadRepository,
   TraceLegacyRow,
 } from "../repositories/trace-legacy-read.repository.ts";
+import {
+  groupEvaluationsByTrace,
+  groupTraces,
+  withGuardrails,
+} from "../rules/trace-legacy-list-grouping.rules.ts";
 import { mapNormalizedSpansToSpans } from "../rules/trace-legacy-span-mapping.rules.ts";
 import { mapTraceSummaryToTrace } from "../rules/trace-legacy-summary-mapping.rules.ts";
 
@@ -48,6 +49,8 @@ type MappingInputs = {
   resolveTraceSpansBatch?: ResolveTraceSpansBatchFn | undefined;
   /** The tenant's retention policy; absent, the span read floors at the platform default. */
   retentionDays?: RetentionDaysProvider | undefined;
+  /** The floor a span type filter reads by, never throwing; absent, it reads stored_spans. */
+  spanAnalyticsFloor?: SpanAnalyticsFloorFor | undefined;
 };
 
 /** Maps the legacy read's stored rows to legacy traces: canonical IO, offload, protections. */
@@ -57,6 +60,7 @@ export class LegacyTraceMappingService {
   private readonly resolveTraceSpans: ResolveTraceSpansFn | undefined;
   private readonly resolveTraceSpansBatch: ResolveTraceSpansBatchFn | undefined;
   private readonly retentionDays: RetentionDaysProvider | undefined;
+  private readonly readSpanAnalyticsFloor: SpanAnalyticsFloorFor | undefined;
 
   private constructor(inputs: MappingInputs) {
     this.repository = inputs.repository;
@@ -64,6 +68,7 @@ export class LegacyTraceMappingService {
     this.resolveTraceSpans = inputs.resolveTraceSpans;
     this.resolveTraceSpansBatch = inputs.resolveTraceSpansBatch;
     this.retentionDays = inputs.retentionDays;
+    this.readSpanAnalyticsFloor = inputs.spanAnalyticsFloor;
   }
 
   static create(inputs: MappingInputs): LegacyTraceMappingService {
@@ -110,6 +115,46 @@ export class LegacyTraceMappingService {
       failure: "Failed to fetch traces with spans",
     });
     return opts?.includeSpans === false ? traces.map((trace) => ({ ...trace, spans: [] })) : traces;
+  }
+
+  /** One trace built from its stored spans while its summary is not written yet. */
+  async findTraceFromStoredSpans({
+    projectId,
+    authorization,
+    traceId,
+    protections,
+    opts,
+  }: {
+    authorization: Authorization;
+    projectId: string;
+    traceId: string;
+    protections: Protections;
+    opts?: { resolveBlobs?: boolean | undefined; includeSpans?: boolean };
+  }): Promise<Trace[]> {
+    const rows = await this.repository.findTraceFromStoredSpans({
+      authorization,
+      projectId,
+      traceId,
+      retentionDays: this.retentionDays,
+    });
+    const traces = await this.resolveAndMerge({
+      projectId,
+      rows,
+      protections,
+      resolveBlobs: opts?.resolveBlobs,
+      failure: "Failed to build a trace from its stored spans",
+    });
+    return opts?.includeSpans === false ? traces.map((trace) => ({ ...trace, spans: [] })) : traces;
+  }
+
+  /** The traces holding a span with this id, since the project's retention floor. */
+  findTraceIdsBySpanId(input: {
+    authorization: Authorization;
+    projectId: string;
+    spanId: string;
+    limit: number;
+  }): Promise<string[]> {
+    return this.repository.resolveTraceIdsBySpanId({ ...input, retentionDays: this.retentionDays });
   }
 
   async findTracesByThreadId({
@@ -185,8 +230,8 @@ export class LegacyTraceMappingService {
         options,
         retentionDays: this.retentionDays,
         ownRead,
+        spanAnalyticsFloor: (await this.readSpanAnalyticsFloor?.(input.filters)) ?? null,
       });
-
     const fetched = summaries.map((summary) =>
       this.mapTrace({ projectId, summary, protections, resolution: unresolved([]) }),
     );
@@ -215,7 +260,6 @@ export class LegacyTraceMappingService {
         trace.projectedAnnotations = annotations.get(trace.trace_id) ?? [];
       }
     }
-
     return { groups, totalHits, traceChecks, scrollId, ...rest };
   }
 
@@ -407,41 +451,6 @@ async function resolveWithBatchResolver({
     }
   }
   return resolutions;
-}
-
-function groupTraces(traces: Trace[], groupBy?: string): Trace[][] {
-  if (!groupBy || groupBy === "none") return traces.map((trace) => [trace]);
-  const groups = new Map<string, Trace[]>();
-  for (const trace of traces) {
-    let key: string | null = null;
-    if (groupBy === "user_id") key = trace.metadata.user_id ?? null;
-    else if (groupBy === "thread_id") key = trace.metadata.thread_id ?? null;
-    // No grouping key: each trace is its own group.
-    if (key) groups.set(key, [...(groups.get(key) ?? []), trace]);
-    else groups.set(trace.trace_id, [trace]);
-  }
-  return Array.from(groups.values());
-}
-
-function withGuardrails(traces: Trace[]): TraceWithGuardrail[] {
-  return traces.map((trace) => ({ ...trace, lastGuardrail: void 0, annotations: void 0 }));
-}
-
-function groupEvaluationsByTrace({
-  traceIds,
-  evalRows,
-}: {
-  traceIds: string[];
-  evalRows: ClickHouseEvaluationRunRow[];
-}): Record<string, ReturnType<typeof mapClickHouseEvaluationToTraceEvaluation>[]> {
-  const grouped: Record<string, ReturnType<typeof mapClickHouseEvaluationToTraceEvaluation>[]> = {};
-  for (const id of traceIds) grouped[id] = [];
-  for (const row of evalRows) {
-    if (row.TraceId && grouped[row.TraceId]) {
-      grouped[row.TraceId]!.push(mapClickHouseEvaluationToTraceEvaluation(row));
-    }
-  }
-  return grouped;
 }
 
 /** Events attach after the trace's protections ran, so they get the same blanking and scrubbing. */

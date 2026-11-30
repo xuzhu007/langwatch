@@ -302,6 +302,22 @@ phase0_seed() {
 
 clickhouse_at() { compose exec -T "$1" clickhouse-client --password langwatch --database langwatch --query "$2"; }
 
+# Docker may still report an unhealthy dependency immediately after unpause. The next one-off
+# migration needs both a healthy Compose dependency and a ClickHouse that can serve SQL again.
+wait_for_clickhouse_recovery() {
+  local container deadline=$((SECONDS + $1))
+  container="$(compose ps -q clickhouse)"
+  while ((SECONDS < deadline)); do
+    if [[ "$(docker inspect -f '{{.State.Health.Status}}' "$container")" == healthy ]] &&
+      clickhouse_at clickhouse 'SELECT 1' >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  log "ClickHouse did not recover its health check and SQL service within ${1}s after unpause"
+  return 1
+}
+
 # Phase 6's tenant set at the old schema; spans at scale are not seeded yet (see README).
 phase6_seed() {
   log "phase 6: seeding $SCALE_PROJECTS projects and $SCALE_USERS users"
@@ -361,6 +377,14 @@ stop_paused_worker() {
 }
 
 phase1_overlap() {
+  if [[ -n ${REHEARSAL_POSTGRES_SQL:-} ]]; then
+    compose exec -T postgres psql -X -U prisma -d mydb -v ON_ERROR_STOP=1 -v run="$RUN_ID" -f - \
+      <"$HERE/seed/legacy-trace-media.sql" >"$RUN_DIR/evidence/logs/legacy-trace-media-seed.log"
+    log "phase 1: applying the DBA handoff to the seeded fork schema"
+    compose exec -T -e PGOPTIONS="-c search_path=mydb" postgres psql -X \
+      -U prisma -d mydb -v ON_ERROR_STOP=1 -f - <"$REHEARSAL_POSTGRES_SQL" \
+      >"$RUN_DIR/evidence/logs/dba-postgres.log" 2>&1
+  fi
   start_load
   log "phase 1: head's upgrade while the old api serves"
   local status=0
@@ -425,11 +449,18 @@ collect_spans() {
 }
 
 settle() {
-  local deadline=$((SECONDS + SETTLE_SECONDS)) open queued
+  local deadline=$((SECONDS + SETTLE_SECONDS)) next_pass=0 counts open tenant queued
   while ((SECONDS < deadline)); do
-    open="$(psql_at "SELECT count(*) FROM \"mydb_upgrade_ledger\".\"_langwatch_upgrade_step\" WHERE mode = 'background' AND status IN ('pending', 'running')" 2>/dev/null || echo 1)"
+    counts="$(psql_at "SELECT count(*), count(*) FILTER (WHERE kind = 'tenant') FROM mydb_upgrade_ledger._langwatch_upgrade_step WHERE mode = 'background' AND status IN ('pending', 'running')" 2>/dev/null || echo '1|0')"
+    IFS='|' read -r open tenant <<<"$counts"
     queued="$(queue_depth 2>/dev/null || echo 1)"
     [[ "$open" == "0" && "$queued" == "0" ]] && break
+    if ((tenant > 0 && SECONDS >= next_pass)); then
+      # A killed 3.25 worker's heartbeat can hold project backfills until its roster entry expires.
+      # Exercise the normal tenant pass after cutover instead of waiting for its hourly schedule.
+      head_task system-migrations-pass >>"$RUN_DIR/evidence/logs/tenant-passes.log" 2>&1 || return 1
+      next_pass=$((SECONDS + 90))
+    fi
     sleep 5
   done
 }
@@ -536,7 +567,7 @@ phase3_rollback() {
     fi
     if [[ "$smoke" -eq 0 ]]; then
       APP_BASE="http://localhost:${OLD_APP_PORT}" SMOKE_EMAIL="$email" SMOKE_PASSWORD="$password" \
-        SMOKE_TRPC_FORMAT="$(old_trpc_format)" SMOKE_LABEL="rollback" node "$REPO_ROOT/dev/scripts/migration-compat-smoke/smoke.mjs" \
+        SMOKE_IS_SAAS="${REHEARSAL_IS_SAAS:-true}" SMOKE_TRPC_FORMAT="$(old_trpc_format)" SMOKE_LABEL="rollback" node "$REPO_ROOT/dev/scripts/migration-compat-smoke/smoke.mjs" \
         >>"$RUN_DIR/evidence/logs/rollback-smoke.log" 2>&1 || smoke=$?
     fi
     if [[ "$CHECK_EVALUATION_ROLLBACK" == 1 ]]; then
@@ -594,9 +625,17 @@ phase4_reupgrade() {
   if [[ "$THROUGH" -ge 5 ]]; then
     drill SIGKILL kill
     log "phase 5: a transient ClickHouse refusal (paused 20 s)"
-    compose pause clickhouse && sleep 20 && compose unpause clickhouse
+    compose pause clickhouse
+    sleep 20
+    compose unpause clickhouse
+    wait_for_clickhouse_recovery 120
   fi
   settle
+  if [[ -n ${REHEARSAL_POSTGRES_SQL:-} ]]; then
+    compose exec -T postgres psql -XAt -U prisma -d mydb -v ON_ERROR_STOP=1 -v run="$RUN_ID" -f - \
+      <"$HERE/seed/check-trace-media-owner.sql" >"$RUN_DIR/evidence/trace-media-owner.txt"
+    grep -qx 't' "$RUN_DIR/evidence/trace-media-owner.txt"
+  fi
   ledger_query ledger-steps-reupgrade.json
   snapshot_queues queues-reupgrade.json
   printf '{"migrateExit":%s}' "$REUPGRADE_EXIT" >"$RUN_DIR/evidence/reupgrade.json"

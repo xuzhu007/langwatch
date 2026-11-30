@@ -11,6 +11,7 @@ import type { ClickHouseClient } from "@clickhouse/client";
 import {
   DIMENSION_COMPAT_PROBE,
   dimensionCompatSettingFor,
+  replicatedRollupSql,
 } from "@langwatch/clickhouse-migrations";
 
 /**
@@ -54,7 +55,10 @@ export async function replayGooseMigrationUp({
 
   // Only the Up section: the Down section keeps its own (commented-out)
   // statement blocks, which must never run here.
-  const upSection = raw.split("-- +goose Down")[0]!;
+  const source = process.env.CLICKHOUSE_CLUSTER
+    ? replicatedRollupSql({ file: fileName, sql: raw })
+    : raw;
+  const upSection = source.split("-- +goose Down")[0]!;
   const statements = [
     ...upSection.matchAll(/-- \+goose StatementBegin\r?\n([\s\S]*?)-- \+goose StatementEnd/g),
   ]

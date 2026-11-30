@@ -1,9 +1,36 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { withReplicatedRollupMigrations } from "../replicated-rollup-migrations.ts";
+
 describe("ClickHouse migrations", () => {
+  /** @scenario "Historical rollup rebuilds use the table swap supported by the database engine" */
+  it("uses the upstream swap for exactly five replicated rebuilds and preserves the published SQL", async () => {
+    const directory = resolve(import.meta.dirname, "../../migrations");
+    const versions: string[] = [];
+    const temporary = await withReplicatedRollupMigrations({
+      directory,
+      run: async (replicated) => {
+        for (const file of readdirSync(directory).toSorted()) {
+          const published = readFileSync(resolve(directory, file), "utf8");
+          const candidate = readFileSync(resolve(replicated, file), "utf8");
+          if (candidate === published) continue;
+          versions.push(file.slice(0, 5));
+          expect(published).toMatch(/^RENAME TABLE /m);
+          expect(candidate).toMatch(
+            /^EXCHANGE TABLES (\$\{CLICKHOUSE_DATABASE\}\.\w+) AND \1_rebuild;$/m,
+          );
+          expect(candidate).not.toMatch(/^RENAME TABLE |^DROP TABLE .*_old;/m);
+        }
+        return replicated;
+      },
+    });
+    expect(versions).toEqual(["00058", "00064", "00065", "00066", "00069"]);
+    expect(existsSync(temporary)).toBe(false);
+  });
+
   /** @scenario Retention schema migration versions are unique */
   it("uses unique numeric migration versions", () => {
     const migrationDir = resolve(import.meta.dirname, "../../migrations");

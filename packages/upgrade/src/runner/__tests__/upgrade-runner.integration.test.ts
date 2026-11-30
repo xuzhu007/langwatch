@@ -302,11 +302,10 @@ describe.skipIf(!DB_URL)("the upgrade runner", () => {
     /** @scenario "The lease is renewed on a heartbeat while the run is in progress" */
     it("renews the lease so no other runner can take it mid-run", async () => {
       let intruder: unknown = "not tried";
-      const lease = { ttlMs: 2_000, heartbeatMs: 100, waitMs: 1_000, pollMs: 50 };
       const applier = fakeApplier({
         release: "3.21.0",
         during: async () => {
-          await sleep(lease.ttlMs + 500);
+          await sleep(2_500);
           intruder = await ledger().acquireLease({
             name: "upgrade",
             owner: "x",
@@ -316,7 +315,13 @@ describe.skipIf(!DB_URL)("the upgrade runner", () => {
           });
         },
       });
-      const outcome = await run(runnerFor({ release: "3.21.0", applier, lease }));
+      const outcome = await run(
+        runnerFor({
+          release: "3.21.0",
+          applier,
+          lease: { ttlMs: 1_500, heartbeatMs: 100, waitMs: 1_000, pollMs: 50 },
+        }),
+      );
       expect(intruder).toBeNull();
       expect(outcome).toMatchObject({ exitCode: 0, code: "done" });
     });

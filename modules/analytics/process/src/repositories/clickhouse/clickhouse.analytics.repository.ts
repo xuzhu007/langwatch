@@ -145,6 +145,7 @@ export class ClickHouseAnalyticsRepository extends AnalyticsRepository {
       traceIds: query.input.traceIds,
       negateFilters: query.input.negateFilters,
       excludeOrigins: query.input.excludeOrigins,
+      spanAnalyticsFloor: query.spanAnalyticsFloor ?? null,
     };
     const built = build(builderInput);
 
@@ -193,6 +194,7 @@ export class ClickHouseAnalyticsRepository extends AnalyticsRepository {
       endDate: new Date(input.endDate),
       filters: input.filters,
       negateFilters: input.negateFilters,
+      spanAnalyticsFloor: input.spanAnalyticsFloor ?? null,
     });
     try {
       const result = await client.query({
@@ -238,6 +240,7 @@ export class ClickHouseAnalyticsRepository extends AnalyticsRepository {
       endDate: new Date(input.endDate),
       filters: input.filters,
       negateFilters: input.negateFilters,
+      spanAnalyticsFloor: input.spanAnalyticsFloor ?? null,
     });
     try {
       const result = await client.query({
@@ -279,6 +282,7 @@ export class ClickHouseAnalyticsRepository extends AnalyticsRepository {
       negateFilters: input.negateFilters,
       after: input.after,
       limit: input.limit,
+      spanAnalyticsFloor: input.spanAnalyticsFloor ?? null,
     });
     try {
       const result = await client.query({

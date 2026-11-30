@@ -81,6 +81,34 @@ function fakeImage({ refuse, format = "superjson" } = {}) {
 const context = () => ({ label: "floor", email: "compat-floor@example.com", password: "pw" });
 
 void describe("the smoke against an old image", () => {
+  void it("requires the specific off-Cloud billing response and continues to grant revocation", async () => {
+    const image = fakeImage({ format: "plain" });
+    const billingRoute = "/api/trpc/connectedBilling.get";
+    const test = async (response) => {
+      const wire = createWire({
+        appBase: APP,
+        format: "plain",
+        fetchImpl: (url, init) =>
+          new URL(url).pathname === billingRoute ? response : image.fetchImpl(url, init),
+      });
+      return runSmoke({
+        steps: smokeSteps({ isSaas: false }),
+        wire,
+        ctx: context(),
+        log: () => {},
+      });
+    };
+    const refusal = (code) =>
+      new Response(JSON.stringify({ error: { data: { error: { code } } } }), { status: 403 });
+    const offCloud = await test(refusal("connected_billing_unavailable"));
+    assert.equal(offCloud.failed, null);
+    assert.equal(offCloud.passed.at(-1), "revoke a binding");
+    for (const response of [refusal("forbidden"), new Response("{}")]) {
+      const { failed } = await test(response);
+      assert.match(failed?.detail, /expected 403 connected_billing_unavailable/);
+    }
+  });
+
   /** @scenario "The old images pass an HTTP smoke on the schema head migrated" */
   void it("completes the 3.21 smoke using its grants API and verifies revocation", async () => {
     const image = fakeImage({ format: "plain" });

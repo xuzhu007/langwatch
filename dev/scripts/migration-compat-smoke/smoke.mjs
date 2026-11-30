@@ -29,13 +29,25 @@ export function findProjectId({ organizations, slug }) {
 }
 
 /** Reads one HTTP answer, refusing a status or a tRPC error envelope. */
-async function answerOf({ what, response }) {
+async function answerOf({ what, response, expectedError }) {
   const text = await response.text();
   let body = null;
   try {
     body = text ? JSON.parse(text) : null;
   } catch {
     body = null;
+  }
+  if (expectedError) {
+    const error = body?.error?.json ?? body?.error;
+    if (
+      response.status === expectedError.status &&
+      error?.data?.error?.code === expectedError.code
+    ) {
+      return;
+    }
+    throw new Error(
+      `${what} expected ${expectedError.status} ${expectedError.code}, answered ${response.status}: ${text.slice(0, 600)}`,
+    );
   }
   if (!response.ok || body?.error) {
     throw new Error(`${what} answered ${response.status}: ${text.slice(0, 600)}`);
@@ -70,12 +82,13 @@ export function createWire({ appBase, origin = appBase, fetchImpl = fetch, forma
       const response = await fetchImpl(`${appBase}/api/auth/get-session`, { headers: headers() });
       return answerOf({ what: "GET /api/auth/get-session", response });
     },
-    async query({ path, input }) {
+    async query({ path, input, expectedError }) {
       const encoded = encodeURIComponent(encode(input));
       const response = await fetchImpl(`${appBase}/api/trpc/${path}?input=${encoded}`, {
         headers: headers(),
       });
-      return decode(await answerOf({ what: `query ${path}`, response }));
+      const body = await answerOf({ what: `query ${path}`, response, expectedError });
+      return expectedError ? undefined : decode(body);
     },
     async mutate({ path, input }) {
       const response = await fetchImpl(`${appBase}/api/trpc/${path}`, {
@@ -174,8 +187,24 @@ async function exerciseBindingRevocation({ wire, format, organizationId, userId,
   await waitForPresence(false);
 }
 
+/** Cloud exposes the overview; a disconnected installation reports its declared billing error. */
+function connectedBillingStep(isSaas) {
+  return {
+    name: isSaas
+      ? "open the connected-billing overview"
+      : "verify connected billing is unavailable on self-hosted",
+    run: async ({ wire, ctx }) => {
+      await wire.query({
+        path: "connectedBilling.get",
+        input: { organizationId: ctx.organizationId },
+        ...(!isSaas && { expectedError: { status: 403, code: "connected_billing_unavailable" } }),
+      });
+    },
+  };
+}
+
 /** The steps, in order; each reads and writes the context the earlier ones left. */
-export function smokeSteps() {
+export function smokeSteps({ isSaas = true } = {}) {
   return [
     {
       name: "sign in",
@@ -304,15 +333,7 @@ export function smokeSteps() {
         });
       },
     },
-    {
-      name: "open the connected-billing overview",
-      run: async ({ wire, ctx }) => {
-        await wire.query({
-          path: "connectedBilling.get",
-          input: { organizationId: ctx.organizationId },
-        });
-      },
-    },
+    connectedBillingStep(isSaas),
     {
       name: "revoke a binding",
       run: async ({ wire, ctx }) => {
@@ -350,7 +371,11 @@ async function main() {
   }
   const ctx = { label: SMOKE_LABEL, email: SMOKE_EMAIL, password: SMOKE_PASSWORD };
   const wire = createWire({ appBase: APP_BASE, format: process.env.SMOKE_TRPC_FORMAT });
-  const { failed } = await runSmoke({ steps: smokeSteps(), wire, ctx });
+  const { failed } = await runSmoke({
+    steps: smokeSteps({ isSaas: process.env.SMOKE_IS_SAAS !== "false" }),
+    wire,
+    ctx,
+  });
   if (failed) {
     console.log(
       `::error title=migration-compat::${SMOKE_LABEL} failed "${failed.name}" on head's schema`,
