@@ -138,6 +138,13 @@ wait_http workers http://127.0.0.1:2999/readyz 600
 wait_http app http://127.0.0.1:5560/readyz 300
 wait_http app http://langwatch_nlp:5561/healthz 90
 wait_http app http://langevals:5562/healthcheck 90
+"${compose[@]}" exec -T app curl -fsSL --max-time 15 -D - -o /dev/null http://app:5560/ \
+  | tr -d '\r' | grep -Ei '^(Content-Security-Policy|Strict-Transport-Security):' >"$scratch/http-headers.txt"
+grep -qi '^Content-Security-Policy:' "$scratch/http-headers.txt"
+if grep -Eqi '^(Strict-Transport-Security:|Content-Security-Policy:.*upgrade-insecure-requests)' "$scratch/http-headers.txt"; then
+  echo 'The HTTP deployment received a header that forces HTTPS' >&2
+  exit 1
+fi
 if "${compose[@]}" exec -T app curl -4sS --noproxy '*' --max-time 3 https://example.com/ \
   >"$scratch/egress.txt" 2>&1; then
   echo 'External egress unexpectedly succeeded' >&2

@@ -5,7 +5,10 @@
  */
 
 import type { DataPrivacyRule } from "@langwatch/data-privacy-contract";
-import { PII_REDACTION_MODEL_MAX_BATCH_CHARACTERS } from "@langwatch/data-privacy-contract/pii-redaction-spend";
+import {
+  PII_REDACTION_MODEL_MAX_BATCH_CHARACTERS,
+  PII_REDACTION_MODEL_MAX_SPLIT_CHARACTERS,
+} from "@langwatch/data-privacy-contract/pii-redaction-spend";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -14,11 +17,146 @@ import {
   organizationRule,
   PII_REDACTION_MODEL_PRICE,
   PII_REDACTION_MODEL_PRICE_UNIT,
+  piiRedactionModelOfferOf,
   piiRedactionModelPrice,
   ruleSaveConfirmation,
-  STRICT_FALLBACK_NOTE,
+  strictFallbackNote,
+  STRICT_RULE_BASED_NOTES,
   withOrganizationPiiLevel,
 } from "../pii-redaction-level-offer.ts";
+
+type Licence = Parameters<typeof piiRedactionModelOfferOf>[0]["licence"];
+
+describe("given the deployment and the PII redaction model flags", () => {
+  describe("when the deployment is self-hosted", () => {
+    const selfHosted = ({
+      licence,
+      modelFlag,
+      mayManageLicence = true,
+    }: {
+      licence: Licence;
+      modelFlag: boolean | undefined;
+      mayManageLicence?: boolean;
+    }) =>
+      piiRedactionModelOfferOf({
+        isSaaS: false,
+        modelFlag,
+        freeFlag: false,
+        splitFlag: true,
+        licence,
+        mayManageLicence,
+      });
+
+    /** @scenario The Strict offer on a self-hosted deployment follows the license and the model flag */
+    it("offers the model, never priced, only with an Enterprise licence and the flag on", () => {
+      expect(selfHosted({ licence: "enterprise", modelFlag: true })).toEqual({
+        kind: "model",
+        free: true,
+        licensed: true,
+        split: false,
+      });
+    });
+
+    it("says how to turn the model on with the licence and no flag", () => {
+      expect(selfHosted({ licence: "enterprise", modelFlag: false })).toEqual({
+        kind: "rule-based",
+        note: "turn-on",
+      });
+    });
+
+    it("advertises the licence without it, whatever the flag says", () => {
+      expect(selfHosted({ licence: "none", modelFlag: true })).toEqual({
+        kind: "rule-based",
+        note: "licence",
+        activate: true,
+      });
+      expect(selfHosted({ licence: "none", modelFlag: false })).toEqual({
+        kind: "rule-based",
+        note: "licence",
+        activate: true,
+      });
+    });
+
+    it("links the advert to activating a licence only for a reader who may manage it", () => {
+      expect(selfHosted({ licence: "none", modelFlag: true, mayManageLicence: false })).toEqual({
+        kind: "rule-based",
+        note: "licence",
+        activate: false,
+      });
+    });
+
+    it("offers nothing while the plan is not answered yet or cannot be read", () => {
+      expect(selfHosted({ licence: "loading", modelFlag: true })).toBeNull();
+      expect(selfHosted({ licence: "unknown", modelFlag: true })).toBeNull();
+    });
+
+    it("offers nothing with the licence while the model flag is not answered yet", () => {
+      expect(selfHosted({ licence: "enterprise", modelFlag: undefined })).toBeNull();
+    });
+
+    it("never names LangWatch Cloud in a self-hosted note, and spells license as the app does", () => {
+      for (const note of Object.values(STRICT_RULE_BASED_NOTES)) {
+        expect(note).not.toMatch(/cloud/i);
+        expect(note).not.toMatch(/licence/i);
+      }
+    });
+  });
+
+  describe("when the deployment is LangWatch Cloud", () => {
+    it("offers the model only with the flag, priced unless the organization is free", () => {
+      const cloud = ({
+        modelFlag,
+        freeFlag,
+        splitFlag = false,
+      }: {
+        modelFlag: boolean;
+        freeFlag: boolean;
+        splitFlag?: boolean;
+      }) =>
+        piiRedactionModelOfferOf({
+          isSaaS: true,
+          modelFlag,
+          freeFlag,
+          splitFlag,
+          licence: "none",
+          mayManageLicence: true,
+        });
+      expect(cloud({ modelFlag: false, freeFlag: true })).toBeNull();
+      expect(cloud({ modelFlag: true, freeFlag: false })).toEqual({
+        kind: "model",
+        free: false,
+        split: false,
+      });
+      expect(cloud({ modelFlag: true, freeFlag: true })).toEqual({
+        kind: "model",
+        free: true,
+        split: false,
+      });
+    });
+
+    /** @scenario The settings page names the model's own length limit */
+    it("carries the organization's split flag on Cloud, never self-hosted", () => {
+      const cloud = piiRedactionModelOfferOf({
+        isSaaS: true,
+        modelFlag: true,
+        freeFlag: false,
+        splitFlag: true,
+        licence: "none",
+        mayManageLicence: true,
+      });
+      expect(cloud).toEqual({ kind: "model", free: false, split: true });
+      const selfHosted = piiRedactionModelOfferOf({
+        isSaaS: false,
+        modelFlag: true,
+        freeFlag: false,
+        splitFlag: true,
+        licence: "enterprise",
+        mayManageLicence: true,
+      });
+      expect(selfHosted).toMatchObject({ kind: "model", split: false });
+    });
+  });
+});
 
 describe("given the rate billing charges for the PII redaction model", () => {
   describe("when it is 500 nano-dollars per character", () => {
@@ -149,16 +287,37 @@ describe("given a change of the organization's level", () => {
 describe("given the fallback note", () => {
   /** @scenario The settings page names the model's own length limit */
   it("names the limit the process routes by, on a span's text combined", () => {
-    expect(STRICT_FALLBACK_NOTE).toContain(
+    const note = strictFallbackNote({ split: false });
+    expect(note).toContain(
       `over ${PII_REDACTION_MODEL_MAX_BATCH_CHARACTERS.toLocaleString("en-US")} characters in total`,
     );
-    expect(STRICT_FALLBACK_NOTE).toContain("rule-based detector (Presidio)");
-    expect(STRICT_FALLBACK_NOTE).toContain("Google Cloud DLP");
+    expect(note).toContain("rule-based detector (Presidio)");
+    expect(note).toContain("Google Cloud DLP");
+    expect(note).not.toContain("several parts");
+  });
+
+  /** @scenario The settings page names the model's own length limit */
+  it("names the split limit and how a split span is billed when splitting is on", () => {
+    const note = strictFallbackNote({ split: true });
+    expect(note).toContain(
+      `over ${PII_REDACTION_MODEL_MAX_SPLIT_CHARACTERS.toLocaleString("en-US")} characters in total`,
+    );
+    expect(note).toContain("billed once on its own characters");
+    expect(note).toContain("the overlap between parts is free");
+  });
+
+  /** @scenario With long-span splitting on, the small print names the split limit and how a split span is billed */
+  it("names no billing for a split span where Strict is included", () => {
+    const note = strictFallbackNote({ split: true, free: true });
+    expect(note).toContain(
+      `A span over ${PII_REDACTION_MODEL_MAX_BATCH_CHARACTERS.toLocaleString("en-US")} characters is sent to the model in several parts.`,
+    );
+    expect(note).not.toContain("billed");
   });
 });
 
 describe("given a rule saved from the drawer", () => {
-  const model = { kind: "model", free: false } as const;
+  const model = { kind: "model", free: false, split: false } as const;
 
   describe("when it turns Strict on where Strict is the model at a price", () => {
     it("asks with the price", () => {
@@ -178,13 +337,17 @@ describe("given a rule saved from the drawer", () => {
     expect(ruleSaveConfirmation({ offer: model, before: strict, after: strict })).toBeNull();
     expect(
       ruleSaveConfirmation({
-        offer: { kind: "model", free: true },
+        offer: { kind: "model", free: true, split: false },
         before: undefined,
         after: strict,
       }),
     ).toBeNull();
     expect(
-      ruleSaveConfirmation({ offer: { kind: "rule-based" }, before: undefined, after: strict }),
+      ruleSaveConfirmation({
+        offer: { kind: "rule-based", note: "licence", activate: true },
+        before: undefined,
+        after: strict,
+      }),
     ).toBeNull();
     expect(ruleSaveConfirmation({ offer: null, before: undefined, after: strict })).toBeNull();
     expect(

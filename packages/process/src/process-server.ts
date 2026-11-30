@@ -110,6 +110,7 @@ export class ProcessServer implements ProcessBoot {
     return {
       production: this.production,
       disableHttpsHeaders: config.disableHttpsHeaders,
+      publicBaseUrl: this.settings.baseHost,
       assetOrigin: assetBaseOrigin(normalizeAssetBase(config.assetBase)),
       ...(storage
         ? {

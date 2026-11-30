@@ -291,7 +291,6 @@ export class InstantEvalModule implements InstantEvalApiContract, InstantEvalBro
       peers: {
         findSpendAttribution: spendAttributionOf(projects),
         checkBudget: (input) => gateway.checkBudget(input),
-        isOwnDecisionModel: (input) => judge.isOwnDecisionModel(input),
       },
     });
     const context = InstantEvalRunContextService.create({
@@ -387,9 +386,11 @@ export class InstantEvalModule implements InstantEvalApiContract, InstantEvalBro
         peers: {
           compileFilter: (input) => traces.compileLangWatchQLTraceFilter(input),
           selectTraceIds: (input) => traces.findTraceIdsForFilter(input),
+          spanAnalyticsFloor: () => traces.getSpanAnalyticsFloor(),
           isEnabled: (input) => access.isEnabled(input),
           isReleased: (input) => access.isReleased(input),
           isQueryIdentityAvailable: () => analytics.isLangWatchQLAvailable(),
+          ensureQueryTenant: (input) => analytics.ensureLwqlKeyMapRow(input),
           resolveCaller: (input) => InstantEvalModule.callerOf({ analytics, ...input }),
           getPlan: async ({ projectId }) => {
             const plan = await plans.getActivePlan({
@@ -398,7 +399,6 @@ export class InstantEvalModule implements InstantEvalApiContract, InstantEvalBro
 
             return { name: plan.name, isFree: plan.free };
           },
-          database: () => analytics.langWatchQLDatabase(),
         },
       }),
       dispatcher,

@@ -163,6 +163,8 @@ function DataPrivacyPage({ host, projectId }: { host: DataPrivacyHostApi; projec
         {piiRedactionModelOffer?.kind === "model" && snapshot && (
           <OrganizationPiiLevelSection
             free={piiRedactionModelOffer.free}
+            licensed={piiRedactionModelOffer.licensed}
+            split={piiRedactionModelOffer.split}
             host={host}
             projectId={projectId}
             snapshot={snapshot}

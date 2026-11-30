@@ -361,6 +361,12 @@ stop_paused_worker() {
 }
 
 phase1_overlap() {
+  if [[ -n ${REHEARSAL_POSTGRES_SQL:-} ]]; then
+    log "phase 1: applying the DBA handoff to the seeded fork schema"
+    compose exec -T -e PGOPTIONS="-c search_path=mydb" postgres psql -X \
+      -U prisma -d mydb -v ON_ERROR_STOP=1 -f - <"$REHEARSAL_POSTGRES_SQL" \
+      >"$RUN_DIR/evidence/logs/dba-postgres.log" 2>&1
+  fi
   start_load
   log "phase 1: head's upgrade while the old api serves"
   local status=0

@@ -32,6 +32,7 @@ import {
 import type {
   ResolveTraceSpansBatchFn,
   ResolveTraceSpansFn,
+  SpanAnalyticsFloorFor,
   TraceLegacyReadRepository,
   TraceLegacyRow,
 } from "../repositories/trace-legacy-read.repository.ts";
@@ -48,6 +49,8 @@ type MappingInputs = {
   resolveTraceSpansBatch?: ResolveTraceSpansBatchFn | undefined;
   /** The tenant's retention policy; absent, the span read floors at the platform default. */
   retentionDays?: RetentionDaysProvider | undefined;
+  /** The floor a span type filter reads by, never throwing; absent, it reads stored_spans. */
+  spanAnalyticsFloor?: SpanAnalyticsFloorFor | undefined;
 };
 
 /** Maps the legacy read's stored rows to legacy traces: canonical IO, offload, protections. */
@@ -57,6 +60,7 @@ export class LegacyTraceMappingService {
   private readonly resolveTraceSpans: ResolveTraceSpansFn | undefined;
   private readonly resolveTraceSpansBatch: ResolveTraceSpansBatchFn | undefined;
   private readonly retentionDays: RetentionDaysProvider | undefined;
+  private readonly readSpanAnalyticsFloor: SpanAnalyticsFloorFor | undefined;
 
   private constructor(inputs: MappingInputs) {
     this.repository = inputs.repository;
@@ -64,6 +68,7 @@ export class LegacyTraceMappingService {
     this.resolveTraceSpans = inputs.resolveTraceSpans;
     this.resolveTraceSpansBatch = inputs.resolveTraceSpansBatch;
     this.retentionDays = inputs.retentionDays;
+    this.readSpanAnalyticsFloor = inputs.spanAnalyticsFloor;
   }
 
   static create(inputs: MappingInputs): LegacyTraceMappingService {
@@ -110,6 +115,46 @@ export class LegacyTraceMappingService {
       failure: "Failed to fetch traces with spans",
     });
     return opts?.includeSpans === false ? traces.map((trace) => ({ ...trace, spans: [] })) : traces;
+  }
+
+  /** One trace built from its stored spans while its summary is not written yet. */
+  async findTraceFromStoredSpans({
+    projectId,
+    authorization,
+    traceId,
+    protections,
+    opts,
+  }: {
+    authorization: Authorization;
+    projectId: string;
+    traceId: string;
+    protections: Protections;
+    opts?: { resolveBlobs?: boolean | undefined; includeSpans?: boolean };
+  }): Promise<Trace[]> {
+    const rows = await this.repository.findTraceFromStoredSpans({
+      authorization,
+      projectId,
+      traceId,
+      retentionDays: this.retentionDays,
+    });
+    const traces = await this.resolveAndMerge({
+      projectId,
+      rows,
+      protections,
+      resolveBlobs: opts?.resolveBlobs,
+      failure: "Failed to build a trace from its stored spans",
+    });
+    return opts?.includeSpans === false ? traces.map((trace) => ({ ...trace, spans: [] })) : traces;
+  }
+
+  /** The traces holding a span with this id, since the project's retention floor. */
+  findTraceIdsBySpanId(input: {
+    authorization: Authorization;
+    projectId: string;
+    spanId: string;
+    limit: number;
+  }): Promise<string[]> {
+    return this.repository.resolveTraceIdsBySpanId({ ...input, retentionDays: this.retentionDays });
   }
 
   async findTracesByThreadId({
@@ -185,8 +230,8 @@ export class LegacyTraceMappingService {
         options,
         retentionDays: this.retentionDays,
         ownRead,
+        spanAnalyticsFloor: (await this.readSpanAnalyticsFloor?.(input.filters)) ?? null,
       });
-
     const fetched = summaries.map((summary) =>
       this.mapTrace({ projectId, summary, protections, resolution: unresolved([]) }),
     );
@@ -215,7 +260,6 @@ export class LegacyTraceMappingService {
         trace.projectedAnnotations = annotations.get(trace.trace_id) ?? [];
       }
     }
-
     return { groups, totalHits, traceChecks, scrollId, ...rest };
   }
 
