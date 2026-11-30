@@ -296,8 +296,16 @@ wait_for "the adopted full to complete" \
     "SELECT status FROM system.backups WHERE id LIKE 'e2e_side_full_%' ORDER BY start_time DESC LIMIT 1" "BACKUP_CREATED" 180
 check "the restarted sidecar adopted the full, not started a second" \
     "SELECT count() FROM system.backups WHERE id LIKE 'e2e_side_full_%'" "1"
-sleep 2
-METRICS=$(docker exec "$CH" curl -sf http://127.0.0.1:8125/metrics || true)
+# ClickHouse marks the backup complete before the sidecar's next five-second status poll.
+for _ in $(seq 1 30); do
+    METRICS=$(docker exec "$CH" curl -sf http://127.0.0.1:8125/metrics || true)
+    STATUS=$(docker exec "$CH" curl -sf http://127.0.0.1:8125/status || true)
+    if grep -Fq 'clickhouse_backup_last_success_timestamp_seconds{mode="full"}' <<<"$METRICS" &&
+        grep -Fq '"last_outcome": "succeeded"' <<<"$STATUS"; then
+        break
+    fi
+    sleep 1
+done
 for want in 'clickhouse_backup_runner 1' 'clickhouse_backup_last_success_timestamp_seconds{mode="full"}' 'clickhouse_backup_failures_total{mode="full"} 0'; do
     if grep -qF "$want" <<<"$METRICS"; then
         echo "  PASS: metrics carry $want"; pass=$((pass + 1))
@@ -305,7 +313,7 @@ for want in 'clickhouse_backup_runner 1' 'clickhouse_backup_last_success_timesta
         echo "  FAIL: metrics lack $want"; fail=$((fail + 1))
     fi
 done
-if docker exec "$CH" curl -sf http://127.0.0.1:8125/status | grep -q '"last_outcome": "succeeded"'; then
+if grep -Fq '"last_outcome": "succeeded"' <<<"$STATUS"; then
     echo "  PASS: status reports the adopted full"; pass=$((pass + 1))
 else
     echo "  FAIL: status does not report the adopted full"; fail=$((fail + 1))
