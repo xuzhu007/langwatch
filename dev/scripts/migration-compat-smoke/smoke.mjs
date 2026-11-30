@@ -187,6 +187,22 @@ async function exerciseBindingRevocation({ wire, format, organizationId, userId,
   await waitForPresence(false);
 }
 
+/** Cloud exposes the overview; a disconnected installation reports its declared billing error. */
+function connectedBillingStep(isSaas) {
+  return {
+    name: isSaas
+      ? "open the connected-billing overview"
+      : "verify connected billing is unavailable on self-hosted",
+    run: async ({ wire, ctx }) => {
+      await wire.query({
+        path: "connectedBilling.get",
+        input: { organizationId: ctx.organizationId },
+        ...(!isSaas && { expectedError: { status: 403, code: "connected_billing_unavailable" } }),
+      });
+    },
+  };
+}
+
 /** The steps, in order; each reads and writes the context the earlier ones left. */
 export function smokeSteps({ isSaas = true } = {}) {
   return [
@@ -317,18 +333,7 @@ export function smokeSteps({ isSaas = true } = {}) {
         });
       },
     },
-    {
-      name: isSaas
-        ? "open the connected-billing overview"
-        : "verify connected billing is unavailable on self-hosted",
-      run: async ({ wire, ctx }) => {
-        await wire.query({
-          path: "connectedBilling.get",
-          input: { organizationId: ctx.organizationId },
-          ...(!isSaas && { expectedError: { status: 403, code: "connected_billing_unavailable" } }),
-        });
-      },
-    },
+    connectedBillingStep(isSaas),
     {
       name: "revoke a binding",
       run: async ({ wire, ctx }) => {
