@@ -362,6 +362,8 @@ stop_paused_worker() {
 
 phase1_overlap() {
   if [[ -n ${REHEARSAL_POSTGRES_SQL:-} ]]; then
+    compose exec -T postgres psql -X -U prisma -d mydb -v ON_ERROR_STOP=1 -v run="$RUN_ID" -f - \
+      <"$HERE/seed/legacy-trace-media.sql" >"$RUN_DIR/evidence/logs/legacy-trace-media-seed.log"
     log "phase 1: applying the DBA handoff to the seeded fork schema"
     compose exec -T -e PGOPTIONS="-c search_path=mydb" postgres psql -X \
       -U prisma -d mydb -v ON_ERROR_STOP=1 -f - <"$REHEARSAL_POSTGRES_SQL" \
@@ -431,11 +433,18 @@ collect_spans() {
 }
 
 settle() {
-  local deadline=$((SECONDS + SETTLE_SECONDS)) open queued
+  local deadline=$((SECONDS + SETTLE_SECONDS)) next_pass=0 counts open tenant queued
   while ((SECONDS < deadline)); do
-    open="$(psql_at "SELECT count(*) FROM \"mydb_upgrade_ledger\".\"_langwatch_upgrade_step\" WHERE mode = 'background' AND status IN ('pending', 'running')" 2>/dev/null || echo 1)"
+    counts="$(psql_at "SELECT count(*), count(*) FILTER (WHERE kind = 'tenant') FROM mydb_upgrade_ledger._langwatch_upgrade_step WHERE mode = 'background' AND status IN ('pending', 'running')" 2>/dev/null || echo '1|0')"
+    IFS='|' read -r open tenant <<<"$counts"
     queued="$(queue_depth 2>/dev/null || echo 1)"
     [[ "$open" == "0" && "$queued" == "0" ]] && break
+    if ((tenant > 0 && SECONDS >= next_pass)); then
+      # A killed 3.25 worker's heartbeat can hold project backfills until its roster entry expires.
+      # Exercise the normal tenant pass after cutover instead of waiting for its hourly schedule.
+      head_task system-migrations-pass >>"$RUN_DIR/evidence/logs/tenant-passes.log" 2>&1 || return 1
+      next_pass=$((SECONDS + 90))
+    fi
     sleep 5
   done
 }
@@ -542,7 +551,7 @@ phase3_rollback() {
     fi
     if [[ "$smoke" -eq 0 ]]; then
       APP_BASE="http://localhost:${OLD_APP_PORT}" SMOKE_EMAIL="$email" SMOKE_PASSWORD="$password" \
-        SMOKE_TRPC_FORMAT="$(old_trpc_format)" SMOKE_LABEL="rollback" node "$REPO_ROOT/dev/scripts/migration-compat-smoke/smoke.mjs" \
+        SMOKE_IS_SAAS="${REHEARSAL_IS_SAAS:-true}" SMOKE_TRPC_FORMAT="$(old_trpc_format)" SMOKE_LABEL="rollback" node "$REPO_ROOT/dev/scripts/migration-compat-smoke/smoke.mjs" \
         >>"$RUN_DIR/evidence/logs/rollback-smoke.log" 2>&1 || smoke=$?
     fi
     if [[ "$CHECK_EVALUATION_ROLLBACK" == 1 ]]; then
@@ -603,6 +612,11 @@ phase4_reupgrade() {
     compose pause clickhouse && sleep 20 && compose unpause clickhouse
   fi
   settle
+  if [[ -n ${REHEARSAL_POSTGRES_SQL:-} ]]; then
+    compose exec -T postgres psql -XAt -U prisma -d mydb -v ON_ERROR_STOP=1 -v run="$RUN_ID" -f - \
+      <"$HERE/seed/check-trace-media-owner.sql" >"$RUN_DIR/evidence/trace-media-owner.txt"
+    grep -qx 't' "$RUN_DIR/evidence/trace-media-owner.txt"
+  fi
   ledger_query ledger-steps-reupgrade.json
   snapshot_queues queues-reupgrade.json
   printf '{"migrateExit":%s}' "$REUPGRADE_EXIT" >"$RUN_DIR/evidence/reupgrade.json"

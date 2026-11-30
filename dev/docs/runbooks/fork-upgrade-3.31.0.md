@@ -56,12 +56,13 @@ compose+=(-f infra/compose.local-storage.yml)
   "${compose[@]}" run --rm --no-deps -e DATABASE_URL -w /app/apps/tasks workers pnpm task upgrade
 )
 "${compose[@]}" up -d --no-deps langwatch_nlp langevals app workers
+"${compose[@]}" run --rm --no-deps -w /app/apps/tasks workers pnpm task system-migrations-pass
 "${compose[@]}" run --rm --no-deps -w /app/apps/tasks workers pnpm task upgrade status --json
 "${compose[@]}" exec -T app curl -fsS http://127.0.0.1:5560/readyz
 "${compose[@]}" exec -T workers curl -fsS http://127.0.0.1:2999/readyz
 ```
 
-升级任务读取 Prisma 登记，并在共享及每个私有 ClickHouse 上依次执行 00133、00134、00135。3.25.0 基线为 00131，上游跳过了编号 00132。00134 为 `billable_events` 设置 13 个月的删除 TTL，后台任务会物化历史数据。该表保存计费用量事件。应用回滚后，已清除的行需从备份恢复。3.29 和 3.31 的 Trace 聚合重算、媒体归属等后台任务也需在常驻 worker 上观察进度。
+升级任务读取 Prisma 登记，并在共享及每个私有 ClickHouse 上依次执行 00133、00134、00135。3.25.0 基线为 00131，上游跳过了编号 00132。00134 为 `billable_events` 设置 13 个月的删除 TTL，后台任务会物化历史数据。该表保存计费用量事件。应用回滚后，已清除的行需从备份恢复。旧 app 和 workers 全部退出后，用上面的 `system-migrations-pass` 驱动逐项目的 Trace 媒体归属回填。旧进程被强制终止时，心跳最多保留 10 分钟，过期后再运行该命令并复核 `trace:link-unowned-trace-media`。在常驻 worker 上也要观察 3.29 和 3.31 的 Trace 聚合重算进度。
 
 LangWatchQL、SQL 工作台和依赖它们的 Dashboard、Instant Evals 需要 ClickHouse 26.8 或更新版本，以及匹配部署的受限读身份、视图与授权。3.31 可由部署密钥派生默认身份。已显式配置 LWQL 的实例沿用原凭据，涉及的 PostgreSQL 角色及视图由独立的供应流程按实际 schema、路由和权限生成。已启用这些功能的内网应验证读身份、视图和 ClickHouse 引擎。在未使用 LangWatchQL、且 PostgreSQL DDL 仅由 DBA 执行的环境，给一次性任务和 workers 的服务环境设置 `SKIP_LWQL_PROVISION=true`，跳过升级时的 LWQL 供应。沿用日常运行账号的现有权限，单次升级凭据在完成后撤下。[上游 ClickHouse 要求](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse)
 
