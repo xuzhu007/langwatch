@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { type ClickHouseClient, ClickHouseLogLevel, createClient } from "@clickhouse/client";
 import { createLogger } from "@langwatch/observability";
 
+import { withReplicatedRollupMigrations } from "./replicated-rollup-migrations.ts";
+
 const logger = createLogger("langwatch:clickhouse:migrations");
 
 /**
@@ -892,21 +894,25 @@ async function executeGoose({
     logger.debug({ connectionString: maskedConnStr }, "Goose connection string");
   }
 
-  const args = [
-    "-dir",
-    migrationsDir,
-    "-table",
-    `${config.database}.goose_db_version`,
-    "clickhouse",
-    gooseConnectionStringFor({ config }),
-    ...command,
-  ];
-
-  if (options.verbose) {
-    args.unshift("-v");
-  }
-
-  const result = await runGoose({ args, env: envVars, signal: options.signal });
+  const run = (directory: string) =>
+    runGoose({
+      args: [
+        ...(options.verbose ? ["-v"] : []),
+        "-dir",
+        directory,
+        "-table",
+        `${config.database}.goose_db_version`,
+        "clickhouse",
+        gooseConnectionStringFor({ config }),
+        ...command,
+      ],
+      env: envVars,
+      signal: options.signal,
+    });
+  const result =
+    config.clusterName && (command[0] === "up" || command[0] === "up-to")
+      ? await withReplicatedRollupMigrations({ directory: migrationsDir, run })
+      : await run(migrationsDir);
 
   if (result.error) {
     const message = messageForSpawnError(result.error.message);

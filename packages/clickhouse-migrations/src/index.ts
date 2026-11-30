@@ -27,6 +27,7 @@ export {
   runMigrations,
 } from "./goose.migration-runner.ts";
 export type { ClickHouseConfig, GooseOptions } from "./goose.migration-runner.ts";
+export { replicatedRollupSql } from "./replicated-rollup-migrations.ts";
 
 export {
   buildDesiredTTLExpression,

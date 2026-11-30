@@ -26,3 +26,10 @@ Feature: goose never reruns a migration on a replicated ClickHouse
     When goose is given its connection
     Then its connection string is unchanged
     And no replica is synced and no write waits for a quorum
+
+  @unit
+  Scenario: Historical rollup rebuilds use the table swap supported by the database engine
+    Given the published migrations rebuild five rollups using a multi-table rename for older kernels
+    When goose applies them to a Replicated database
+    Then each rebuild exchanges the live and rebuilt tables in one replicated DDL statement
+    And standalone migrations keep their published SQL
