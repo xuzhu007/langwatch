@@ -6,14 +6,14 @@
 
 DBA 下载[升级 SQL](dba-3.31.0/postgresql-3.25.0-to-3.31.0.sql) 和[只读验收 SQL](dba-3.31.0/verify.sql)。升级文件包含全部 20 项上游 Prisma SQL，按发布顺序编号，并在同一事务写入每项原始 SQL 的 SHA-256 和 Prisma 成功记录。文件仅使用普通 SQL。应用升级账本和 ClickHouse 由后续升级任务推进。
 
-| 应用版本 | PG 数量 | 涉及对象 | ClickHouse Goose |
-| --- | ---: | --- | --- |
-| 3.26.0 | 5 | 治理停用计划、场景与套件等待参数、Langy PR | — |
-| 3.27.0 | 1 | 保留策略执行状态 | — |
-| 3.28.0 | 2 | Gateway A2A 目标、变更事件枚举 | — |
-| 3.29.0 | 9 | 账单成员、Nurturing 聚合与回填、Dashboard、Digest、云代理发现 | 00133 |
-| 3.30.0 | 1 | 模型供应商最近一次发现的模型 | 00134 |
-| 3.31.0 | 2 | 个人 Dashboard 所有者、Trace 媒体对象归属 | 00135 |
+| 应用版本 | PG 数量 | 涉及对象                                                      | ClickHouse Goose |
+| -------- | ------: | ------------------------------------------------------------- | ---------------- |
+| 3.26.0   |       5 | 治理停用计划、场景与套件等待参数、Langy PR                    | —                |
+| 3.27.0   |       1 | 保留策略执行状态                                              | —                |
+| 3.28.0   |       2 | Gateway A2A 目标、变更事件枚举                                | —                |
+| 3.29.0   |       9 | 账单成员、Nurturing 聚合与回填、Dashboard、Digest、云代理发现 | 00133            |
+| 3.30.0   |       1 | 模型供应商最近一次发现的模型                                  | 00134            |
+| 3.31.0   |       2 | 个人 Dashboard 所有者、Trace 媒体对象归属                     | 00135            |
 
 在还原的生产备份上先走完一次流程。正式切换时暂停入口和定时写入，排空队列，停下旧 app 和 workers，保存 PostgreSQL、所有 ClickHouse 路由、Redis、对象存储及原配置。SQL 中对 `StoredObject` 的普通索引构建会阻塞该表写入，按表大小预留停机时间。需要缩短锁定时间时，可在独立事务外按上游迁移内的注释并发预建该索引。
 
@@ -43,7 +43,7 @@ LANGEVALS_PULL_POLICY=never
 
 保持原有的密钥、对象存储、NLP 允许地址及内网模型配置。`BASE_HOST` 填实际对外的 HTTP 或 HTTPS 地址，纯 HTTP 环境也可继续使用 `DISABLE_HTTPS_HEADERS=true`。`IS_SAAS=false` 保留 fork 的自托管 Trace 配额策略。将生产的 `LANGWATCH_CONNECT_DISABLED=true` 等运行变量注入 app 和 workers。
 
-在旧服务停机、DBA 的 PG 脚本成功后，先用候选 workers 镜像和一次性迁移身份执行完整升级。下例的 `compose` 数组应与实际生产配置、项目名及配置覆盖文件一致。`DBA_DATABASE_URL` 通过安全的配置渠道提供，目标 schema 与 SQL 会话相同。
+旧服务停机且 DBA 的 PG 脚本通过验收后，用候选 workers 镜像运行一次升级。沿用 3.25 的升级账本及其角色权限，升级使用的 ClickHouse 账号需要能执行 Goose 迁移。`UPGRADE_DATABASE_URL` 通过安全渠道注入，指向 DBA 已验收的业务 schema。下例的 `compose` 数组应与生产配置、项目名及覆盖文件一致。
 
 ```bash
 compose=(docker compose --project-directory . -p "$PROJECT_NAME" --env-file "$DEPLOY_ENV" -f infra/compose.yml)
@@ -52,7 +52,7 @@ compose+=(-f infra/compose.local-storage.yml)
 "${compose[@]}" config --quiet
 "${compose[@]}" config --images
 (
-  export DATABASE_URL="${DBA_DATABASE_URL:?}"
+  export DATABASE_URL="${UPGRADE_DATABASE_URL:?}"
   "${compose[@]}" run --rm --no-deps -e DATABASE_URL -w /app/apps/tasks workers pnpm task upgrade
 )
 "${compose[@]}" up -d --no-deps langwatch_nlp langevals app workers
@@ -63,6 +63,6 @@ compose+=(-f infra/compose.local-storage.yml)
 
 升级任务读取 Prisma 登记，并在共享及每个私有 ClickHouse 上依次执行 00133、00134、00135。3.25.0 基线为 00131，上游跳过了编号 00132。00134 为 `billable_events` 设置 13 个月的删除 TTL，后台任务会物化历史数据。该表保存计费用量事件。应用回滚后，已清除的行需从备份恢复。3.29 和 3.31 的 Trace 聚合重算、媒体归属等后台任务也需在常驻 worker 上观察进度。
 
-LangWatchQL、SQL 工作台和依赖它们的 Dashboard、Instant Evals 需要 ClickHouse 26.8 或更新版本，以及匹配部署的受限读身份、视图与授权。3.31 可由部署密钥派生默认身份。已显式配置 LWQL 的实例沿用原凭据，涉及的 PostgreSQL 角色及视图由独立的供应流程按实际 schema、路由和权限生成。在使用这些功能的内网，另行验证 ClickHouse 引擎和读权限。普通运行账号只使用既有授权，升级任务的临时凭据在完成后撤下。[上游 ClickHouse 要求](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse)
+LangWatchQL、SQL 工作台和依赖它们的 Dashboard、Instant Evals 需要 ClickHouse 26.8 或更新版本，以及匹配部署的受限读身份、视图与授权。3.31 可由部署密钥派生默认身份。已显式配置 LWQL 的实例沿用原凭据，涉及的 PostgreSQL 角色及视图由独立的供应流程按实际 schema、路由和权限生成。已启用这些功能的内网应验证读身份、视图和 ClickHouse 引擎。在未使用 LangWatchQL、且 PostgreSQL DDL 仅由 DBA 执行的环境，给一次性任务和 workers 的服务环境设置 `SKIP_LWQL_PROVISION=true`，跳过升级时的 LWQL 供应。沿用日常运行账号的现有权限，单次升级凭据在完成后撤下。[上游 ClickHouse 要求](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse)
 
 用原有 Trace ID、一次新上报及带附件的 Trace 核对回读。验证内网 HTTP 登录与复制、Trace 搜索及完整 CSV、批量标注、模型 Max Tokens 保存和内网模型调用。回滚时停止新服务，恢复原四个服务的镜像及配置，保留扩展后的 schema；需要恢复数据时使用同一备份时点的各数据存储，并核对切换后写入。

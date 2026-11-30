@@ -188,6 +188,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.refuse(*bad)
 		return
 	}
+	h.serveTarget(c)
+}
+
+func (h *Handler) serveTarget(c *call) {
 	target, ok := h.admit(c)
 	if !ok {
 		return

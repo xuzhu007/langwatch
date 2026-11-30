@@ -118,17 +118,7 @@ func (h *Handler) checkEvent(c *call, event []byte, seen *streamText) *refusal {
 		return &refuseReplyUnscannable
 	}
 	p.texts = append(p.texts, fieldValues(event)...)
-	for _, part := range p.parts {
-		if !part.appends {
-			seen.drop(part.id)
-		}
-		if prev := seen.tail(part.id); prev != "" || part.split {
-			p.texts = append(p.texts, prev+part.text)
-		}
-		if part.text != "" {
-			seen.add(part.id, part.text)
-		}
-	}
+	seen.appendContinuations(&p)
 	if response {
 		if r := h.checkTexts(c, DirectionResponse, p.texts); r != nil {
 			return r
@@ -138,6 +128,21 @@ func (h *Handler) checkEvent(c *call, event []byte, seen *streamText) *refusal {
 		return h.checkTexts(c, DirectionStreamChunk, p.texts)
 	}
 	return nil
+}
+
+// appendContinuations adds text crossing event boundaries to the payload scan.
+func (s *streamText) appendContinuations(p *payload) {
+	for _, part := range p.parts {
+		if !part.appends {
+			s.drop(part.id)
+		}
+		if prev := s.tail(part.id); prev != "" || part.split {
+			p.texts = append(p.texts, prev+part.text)
+		}
+		if part.text != "" {
+			s.add(part.id, part.text)
+		}
+	}
 }
 
 func (c *call) errorEvent(r refusal) []byte {
