@@ -89,6 +89,33 @@ void describe("REUPGRADE", () => {
 });
 
 void describe("phase 5 drills", () => {
+  void it("waits for both Docker health and a working SQL query after unpausing ClickHouse", () => {
+    const result = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+          source "$1"
+          polls=0 queries=0
+          compose() { echo drill-container; }
+          docker() { if ((polls == 0)); then echo unhealthy; else echo healthy; fi; }
+          clickhouse_at() { ((queries += 1)); ((polls >= 2)); }
+          sleep() { ((polls += 1)); }
+          log() { echo "$*" >&2; }
+          wait_for_clickhouse_recovery 5
+          echo "$polls $queries"
+          if wait_for_clickhouse_recovery 0; then exit 1; fi
+        `,
+        "test",
+        script,
+      ],
+      { encoding: "utf8", timeout: 10000 },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), "2 2");
+    assert.match(result.stderr, /ClickHouse did not recover/);
+  });
+
   /** @scenario "Losing the runner lease stops the upgrade and a re-run resumes it" */
   void it("passes a refused run then a clean re-run, and is inconclusive when no lease was taken", () => {
     assert.equal(

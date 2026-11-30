@@ -302,6 +302,22 @@ phase0_seed() {
 
 clickhouse_at() { compose exec -T "$1" clickhouse-client --password langwatch --database langwatch --query "$2"; }
 
+# Docker may still report an unhealthy dependency immediately after unpause. The next one-off
+# migration needs both a healthy Compose dependency and a ClickHouse that can serve SQL again.
+wait_for_clickhouse_recovery() {
+  local container deadline=$((SECONDS + $1))
+  container="$(compose ps -q clickhouse)"
+  while ((SECONDS < deadline)); do
+    if [[ "$(docker inspect -f '{{.State.Health.Status}}' "$container")" == healthy ]] &&
+      clickhouse_at clickhouse 'SELECT 1' >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  log "ClickHouse did not recover its health check and SQL service within ${1}s after unpause"
+  return 1
+}
+
 # Phase 6's tenant set at the old schema; spans at scale are not seeded yet (see README).
 phase6_seed() {
   log "phase 6: seeding $SCALE_PROJECTS projects and $SCALE_USERS users"
@@ -609,7 +625,10 @@ phase4_reupgrade() {
   if [[ "$THROUGH" -ge 5 ]]; then
     drill SIGKILL kill
     log "phase 5: a transient ClickHouse refusal (paused 20 s)"
-    compose pause clickhouse && sleep 20 && compose unpause clickhouse
+    compose pause clickhouse
+    sleep 20
+    compose unpause clickhouse
+    wait_for_clickhouse_recovery 120
   fi
   settle
   if [[ -n ${REHEARSAL_POSTGRES_SQL:-} ]]; then
