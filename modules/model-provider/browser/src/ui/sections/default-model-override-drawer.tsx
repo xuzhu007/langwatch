@@ -20,8 +20,12 @@ import {
   isModelAllowedAsRoleDefault,
   canonicalModelId,
   isLangWatchDecisionModelId,
+  isLangWatchJudgeModelId,
   isModelAllowedForFeature,
   LANGWATCH_DECISION_MODEL_ID,
+  LANGWATCH_JUDGE_MODEL_ID,
+  judgeColumnModelIds,
+  langwatchJudgePickerOption,
   LATEST_ALIAS_PROVIDERS,
   MODEL_ROLES,
   modelDisplayLabel,
@@ -31,7 +35,10 @@ import {
   type ModelDefaultSnapshot,
   type ModelPickerOption,
   type ModelRole,
-  UNSET_ROLE_FALLBACK,
+  borrowedInheritKey,
+  findFeatureByKey,
+  isModelRole,
+  unsetRoleFallbackKeys,
 } from "@langwatch/model-provider-contract";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -258,13 +265,32 @@ function modelOptionsForMode({
   return Array.from(new Set([...customModelIdsFor({ enabledEntries, mode }), ...registryModels]));
 }
 
+/** One model's picker row: LangWatch's own models from the catalogue, any other from its id. */
+function pickerOptionOf({
+  modelValue,
+  decisionOptions,
+  displayNames,
+}: {
+  modelValue: string;
+  decisionOptions: ModelPickerOption[];
+  displayNames: Record<string, string>;
+}): ModelPickerOption {
+  if (isLangWatchJudgeModelId(modelValue)) return langwatchJudgePickerOption();
+  return (
+    decisionOptions.find((option) => option.value === modelValue) ??
+    modelPickerOption({ displayNames, modelValue })
+  );
+}
+
 function modelOptionsByRoleFor({
   decisionOptions,
+  isJudgePreviewOffered,
   hasProviderLoadError,
   isLoading,
   providers,
 }: {
   decisionOptions: ModelPickerOption[];
+  isJudgePreviewOffered: boolean;
   hasProviderLoadError: boolean;
   isLoading: boolean;
   providers: ProviderRow[];
@@ -281,7 +307,8 @@ function modelOptionsByRoleFor({
     DEFAULT: llmModels,
     FAST: llmModels,
     LANGY: llmModels,
-    JUDGE: llmModels,
+    // The LangWatch models the catalogue lets fill Judge first, where the judge preview is on.
+    JUDGE: [...judgeColumnModelIds({ isJudgePreviewOffered }), ...llmModels],
     EMBEDDINGS: modelOptionsForMode({
       enabledEntries,
       hasProviderLoadError,
@@ -456,6 +483,11 @@ export function DefaultModelOverrideDrawer({ editingId }: Props) {
       enabled: !!projectId && open,
     },
   );
+  const { enabled: isJudgePreviewOffered } = useFeatureFlag(
+    FrontendFlags.release_langwatch_judge_preview,
+    // Asked of the organization only, as the server's save gate asks it.
+    { projectId: NOT_TARGETED, organizationId, enabled: !!projectId && open },
+  );
   const { enabled: isOwnModelEnabled } = useFeatureFlag(
     FrontendFlags.release_instant_evals_own_decision_model,
     // Asked of the organization only, as the server asks it (ADR-182 decision 4).
@@ -470,6 +502,7 @@ export function DefaultModelOverrideDrawer({ editingId }: Props) {
   });
   const modelOptionsByRole = modelOptionsByRoleFor({
     decisionOptions,
+    isJudgePreviewOffered,
     hasProviderLoadError: projectProviders.isError,
     isLoading: projectProviders.isLoading,
     providers: projectProviders.data ?? [],
@@ -480,10 +513,10 @@ export function DefaultModelOverrideDrawer({ editingId }: Props) {
   const displayNames = {
     ...buildCustomModelDisplayNames(projectProviders.data ?? []),
     ...DECISION_MODEL_DISPLAY_NAMES,
+    [LANGWATCH_JUDGE_MODEL_ID]: langwatchJudgePickerOption().label,
   };
   const pickerOptionFor = (modelValue: string): ModelPickerOption =>
-    decisionOptions.find((option) => option.value === modelValue) ??
-    modelPickerOption({ displayNames, modelValue });
+    pickerOptionOf({ modelValue, decisionOptions, displayNames });
 
   const setOverride = (key: string, model: string | null) => {
     setConfig((prev) => withOverride(prev, key, model));
@@ -867,8 +900,8 @@ export function buildInheritOption(
 }
 
 /**
- * A role row's inherit entry: its own cascade first, then its fallback role (JUDGE reads
- * DEFAULT) as picked in this config, then as inherited from a wider scope.
+ * A role row's inherit entry: its own cascade first, then each key it borrows when unset
+ * (`unsetRoleFallbackKeys`) that the role can run, as picked in this config, then as inherited.
  */
 export function roleInheritOption({
   role,
@@ -884,18 +917,26 @@ export function roleInheritOption({
 }): InheritOptionShape {
   const own = inheritHitOption(inherited[role] ?? null);
   if (own) return own;
-  const fallback = UNSET_ROLE_FALLBACK[role];
-  if (!fallback) return buildInheritOption(inherited[role] ?? null, role, { isHostedOffered });
-  const fallbackLabel = MODEL_ROLE_LABEL[fallback];
-  const picked = config[fallback];
-  if (picked) return { model: picked, label: `Inherit (${fallbackLabel} in this config)` };
-  const borrowed = inheritHitOption(inherited[fallback] ?? null);
-  if (borrowed?.model) {
-    const from = inherited[fallback]?.scope;
-    return {
-      model: borrowed.model,
-      label: from ? `Inherit (${fallbackLabel}, from ${from})` : `Inherit (${fallbackLabel})`,
-    };
+  const chain = unsetRoleFallbackKeys(role);
+  if (chain.length === 0)
+    return buildInheritOption(inherited[role] ?? null, role, { isHostedOffered });
+  const runs = (model: string) => isModelAllowedAsRoleDefault(model, role);
+  for (const key of chain) {
+    const label = isModelRole(key)
+      ? MODEL_ROLE_LABEL[key]
+      : (findFeatureByKey(key)[0]?.displayName ?? key);
+    const picked = config[key];
+    if (picked && runs(picked))
+      return { model: picked, label: `Inherit (${label} in this config)` };
+    const entry = inherited[borrowedInheritKey(role, key)] ?? null;
+    const borrowed = inheritHitOption(entry);
+    if (borrowed?.model && runs(borrowed.model)) {
+      const from = entry?.scope;
+      return {
+        model: borrowed.model,
+        label: from ? `Inherit (${label}, from ${from})` : `Inherit (${label})`,
+      };
+    }
   }
   return { label: "Not configured" };
 }

@@ -1,0 +1,101 @@
+# 内网部署从 LangWatch 3.31.0 升级到 3.37.0
+
+适用于已经完成 [#70](https://github.com/xuzhu007/langwatch/pull/70) 的内网实例（`98bc21d4f2`），目标是上游 [langwatch@v3.37.0](https://github.com/langwatch/langwatch/releases/tag/langwatch%40v3.37.0)（`78598168b5`）与本 fork 的合并版本。仍在 3.25.0 的实例先完成[上一版升级](fork-upgrade-3.31.0.md)。全新安装使用镜像的初始化流程，跳过增量 SQL。
+
+## 变更与停机风险
+
+| 版本   |                                              PostgreSQL | ClickHouse  | 升级任务                                                  |
+| ------ | ------------------------------------------------------: | ----------- | --------------------------------------------------------- |
+| 3.32.0 | 40 项，涉及账号、会话、订阅、项目密钥、注册与访问控制等 | 00136–00140 | 清除旧 OAuth 令牌、补齐队列租户标识、回填旧项目密钥摘要   |
+| 3.33.0 |                                  1 项，虚拟密钥关联凭据 | —           | —                                                         |
+| 3.34.0 |                              1 项，扩展虚拟密钥用途枚举 | —           | —                                                         |
+| 3.35.0 |                                                       0 | —           | —                                                         |
+| 3.36.0 |     15 项，涉及隐私、仪表板、私有模型、评测与组织管理等 | 00141–00144 | 两项 LangWatchQL 视图刷新标记、两项成本重算、会话声明回填 |
+| 3.37.0 |                                                       0 | —           | —                                                         |
+
+- **不可逆的数据清理**。后台步骤 `identity:clear-stored-oauth-tokens` 清空 `Account` 和 `AccountCredential` 中已存储的 OAuth access、refresh 和 ID token。依赖这些值的外部程序应先完成调整。仅切回旧镜像无法恢复这些值。
+- **队列与密钥**。在 3.31 上暂停入口和定时写入并排空旧队列，确认旧 app、workers 全部退出。保留原有 `CREDENTIALS_SECRET`、`API_KEY_PEPPER`（如已设置）、登录、网关及内部服务密钥。保持对象存储路径、卷、桶和区域不变，备份同一时点的 PostgreSQL、每个 ClickHouse 路由、Redis、对象存储和配置。在备份还原环境先演练并测量锁等待和运行时间。
+- **数据库锁**。57 项 PostgreSQL 迁移新增 22 张表，扩展既有表并增加索引和枚举值。包含 `PlusAddressDomain` 的初始数据及 Prisma 登记。普通建索引会阻塞写入，重点评估 `Session`、`Subscription`、`Project` 和 `GatewayRealtimeSession`。有重复有效订阅时，上游保留旧行并告警，需单独处理。需要并发预建索引时按原迁移注释在事务外操作，先核对前置列、重复数据与索引有效性。
+- **ClickHouse**。新建 `eval_results`、`trace_removals`、`coding_agent_session_declarations` 和一个物化视图，并给三张原表加列。评测结果和会话声明带保留期 TTL。沿用 fork 的单节点 Atomic 兼容和 Replicated 集群分支。
+
+## DBA 执行 PostgreSQL 工单
+
+[下载增量 SQL](dba-3.37.0/postgresql-3.31.0-to-3.37.0.sql) 和[只读验收 SQL](dba-3.37.0/verify.sql)。确认部署对应的数据库和业务 schema。示例使用仓库默认的 `mydb`，连接采用 DBA 的 psql 配置。停写后以对象所有者或等效迁移角色在一个会话执行完整增量文件，该角色还需能建临时表。
+
+```bash
+dba=dev/docs/runbooks/dba-3.37.0
+PGOPTIONS='-c search_path=mydb' psql -X -v ON_ERROR_STOP=1 \
+  -f "$dba/postgresql-3.31.0-to-3.37.0.sql"
+PGOPTIONS='-c search_path=mydb -c default_transaction_read_only=on' \
+  psql -X -v ON_ERROR_STOP=1 -f "$dba/verify.sql"
+```
+
+脚本检查 473 条已完成且未回滚的迁移、3.31 的两项校验和及未完成记录，在同一事务执行原始 SQL、核验并登记全部 57 项迁移的 SHA-256。失败会回滚。连接中断时先查验收结果，成功后重复执行会被基线检查拒绝。验收首行确认库名和 schema，随后 189 行 `ok` 必须全为 `t`。业务角色需继承新对象相应读写权限。
+
+复用原有 `<业务 schema>_upgrade_ledger` 及其权限。这一版没有修改账本 DDL。应用仍会对账本发出建表、补列等幂等语句，保留原有账本属主或等效权限。若安全策略连账本 DDL 语句也禁止，先由 DBA 在还原库确认启动策略。业务 schema 的 57 项由上述工单一次完成，保留账本让升级任务推进其他步骤。
+
+## 打包和内网配置
+
+在仓库根目录、目标架构的联网构建机执行。三个应用镜像中主镜像供 app、workers 和一次性任务共用。也可以从同一次 `Upgrade rehearsal` 的三个 `*-self-hosted-3.37.0` 制品分别取出压缩包，在各自目录核对 `SOURCE_COMMIT` 与 `sha256sum -c SHA256SUMS` 后装载。
+
+```bash
+set -euo pipefail
+rev=$(git rev-parse HEAD)
+docker build -f infra/docker/Dockerfile --build-arg LANGWATCH_BUILD_COMMIT="$rev" \
+  -t langwatch-fork:3.37.0 .
+docker build -f infra/docker/Dockerfile.go-services --target nlp --build-arg VERSION="3.37.0-$rev" \
+  -t langwatch-fork-langwatch_nlp:3.37.0 .
+docker build -f infra/docker/Dockerfile.langevals -t langwatch-fork-langevals:3.37.0 .
+docker save langwatch-fork:3.37.0 langwatch-fork-langwatch_nlp:3.37.0 \
+  langwatch-fork-langevals:3.37.0 | gzip > langwatch-fork-3.37.0.tar.gz
+sha256sum langwatch-fork-3.37.0.tar.gz > SHA256SUMS
+```
+
+将归档及校验文件带入内网，在目标机执行 `sha256sum -c SHA256SUMS` 和 `docker load -i langwatch-fork-3.37.0.tar.gz`。复用原有数据服务。新装仓库 Compose 时还需预装 `postgres:16`、`redis:alpine` 和 `langwatch/clickhouse-serverless:0.4.0` 或对应内网镜像。构建机已装齐镜像时可执行 `bash dev/scripts/upgrade-rehearsal/compose-offline-smoke.sh` 在独立项目、独立卷、无外网的网络中做合成数据验证。
+
+保留生产配置，将下列增量合入现有环境。仓库 Compose 读取根目录 `.env` 及可选的 `platform/app/.env`。单独传 `--env-file` 用于 Compose 插值，仍需确保运行时变量注入对应服务。外接数据库和 Redis 时保留生产覆盖文件，确认其中覆盖了基础 Compose 的服务地址。仅在使用纯 HTTP 入口时设置 `DISABLE_HTTPS_HEADERS=true`。按实际入口配置 `BASE_HOST` 和 `NEXTAUTH_URL`。
+
+```dotenv
+LANGWATCH_IMAGE=langwatch-fork:3.37.0
+LANGWATCH_NLP_IMAGE=langwatch-fork-langwatch_nlp:3.37.0
+LANGEVALS_IMAGE=langwatch-fork-langevals:3.37.0
+LANGWATCH_PULL_POLICY=never
+LANGWATCH_NLP_PULL_POLICY=never
+LANGEVALS_PULL_POLICY=never
+IS_SAAS=false
+LANGWATCH_CONNECT_DISABLED=true
+DISABLE_USAGE_STATS=true
+BLOCK_LOCAL_HTTP_CALLS=true
+```
+
+- NLP 在 `ENVIRONMENT=production` 等部署环境强制开启出站限制。向 app、workers 和 NLP 注入同一非空 `LANGWATCH_NLP_INTERNAL_SECRET`。通过 `ALLOWED_PROXY_HOSTS` 精确列出获准模型主机。NLP 支持 `主机:端口`，其他组件按各自规则匹配。Compose 的 LangEvals 单独使用 `LANGEVALS_ALLOWED_PROXY_HOSTS`，仅填逗号分隔的主机名。Helm 对应 `langevals.security.allowedProxyHosts`。元数据地址始终禁止。启用私有模型端点时按上游配置分发验证公钥，NLP 容器不应持有签名私钥。
+- 使用 LangWatchQL、SQL 工作台和依赖它们的仪表板或即时评测时，需 [ClickHouse 26.8+](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse) 及匹配的受限身份、视图和授权，相关供应按实际部署由 DBA 审核。若未使用这些功能且业务库 DDL 由 DBA 管理，给一次性任务和 workers 设置 `SKIP_LWQL_PROVISION=true`。仓库默认 ClickHouse 0.4.0 内置 25.10.2.65，验证范围为常规自托管功能。
+
+## 分阶段切换和回退
+
+以下 Bash 例子假设原数据服务正在运行，旧 app 与 workers 已停机，DBA 验收通过。使用原项目名与生产覆盖文件。仅沿用旧 `langwatch_objects` 文件卷的部署添加 `infra/compose.local-storage.yml`。一次性升级连接 `UPGRADE_DATABASE_URL` 通过安全渠道注入，指向已验收的业务 schema。
+
+```bash
+set -euo pipefail
+compose=(docker compose --project-directory . -p "${PROJECT_NAME:?}" --env-file .env -f infra/compose.yml)
+# 若原来使用该卷，取消下一行注释
+# compose+=(-f infra/compose.local-storage.yml)
+"${compose[@]}" config --quiet
+"${compose[@]}" config --images
+(
+  export DATABASE_URL="${UPGRADE_DATABASE_URL:?}"
+  "${compose[@]}" run --rm --no-deps -e DATABASE_URL -w /app/apps/tasks workers pnpm task upgrade plan --json
+  "${compose[@]}" run --rm --no-deps -e DATABASE_URL -w /app/apps/tasks workers pnpm task upgrade
+)
+"${compose[@]}" up -d --no-deps langwatch_nlp langevals app workers
+"${compose[@]}" run --rm --no-deps -w /app/apps/tasks workers pnpm task system-migrations-pass
+"${compose[@]}" run --rm --no-deps -w /app/apps/tasks workers pnpm task upgrade status --json
+"${compose[@]}" exec -T app curl -fsS http://127.0.0.1:5560/readyz
+"${compose[@]}" exec -T workers curl -fsS http://127.0.0.1:2999/readyz
+```
+
+升级任务按发布顺序在共享库及每个私有路由执行原版 [Goose SQL](../../../packages/clickhouse-migrations/migrations)，升级身份需要相应 ClickHouse DDL 权限。若由 DBA 执行，请由 DBA 使用受控凭据运行同一镜像的升级任务，保持 Goose、各路由及升级账本一致。随后在**每个业务库**执行[只读 ClickHouse 验收](dba-3.37.0/clickhouse-verify.sql)，每库 72 行 `ok` 全为 `1`。
+
+观察两个阻塞步骤和六个后台步骤，检查 `upgrade status --json`、迁移日志和租户状态。旧服务异常退出时，心跳过期前部分步骤会等待旧写入者退出，待过期后重跑 `system-migrations-pass`。检查旧 API Key 上报、新旧 Trace 回读、附件、内网模型调用、HTTP 登录和复制、搜索与 CSV、批量标注、模型 Max Tokens 读写后再放开流量。
+
+回退时停流并停止新版 app、workers，恢复原来三个镜像与配置，保留兼容扩展的 schema，先校验旧数据与新写入的回读。若要恢复已清理的令牌、成本或 TTL 已删除的数据，按同一时点恢复对应存储并对账切换后新增数据。不要手动删除 Prisma 或 Goose 记录来强制重跑。

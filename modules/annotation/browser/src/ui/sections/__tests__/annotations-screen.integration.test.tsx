@@ -70,8 +70,8 @@ vi.mock("../../../ui/sections/annotation-list.tsx", () => ({
     return (
       <div data-testid="annotation-list">
         {props.titleContent as React.ReactNode}
-        <button type="button" onClick={props.onExport as () => void}>
-          {(props.exportLabel as string) ?? "Export"}
+        <button type="button" onClick={props.onDownloadCsv as () => void}>
+          Download CSV
         </button>
       </div>
     );
@@ -429,7 +429,7 @@ describe("given the All Annotations address", () => {
 
       renderWithAnnotationHost(<AnnotationsScreen view="all" />);
 
-      screen.getByRole("button", { name: "Export all" }).click();
+      screen.getByRole("button", { name: "Download CSV" }).click();
 
       const call = mocks.downloadCsv.mock.calls[0]?.[0];
       expect(call.rows).toHaveLength(3);

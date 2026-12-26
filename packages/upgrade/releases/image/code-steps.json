@@ -23,6 +23,20 @@
     "description": "Fills LangWatchQL's key map with every project's key that it lacks."
   },
   {
+    "id": "analytics:reprovision-lwql-session-interval-views",
+    "kind": "data",
+    "mode": "blocking",
+    "owner": "analytics",
+    "description": "Runs the upgrade so the LangWatchQL reconciler replaces the coding session event views with the interval definitions."
+  },
+  {
+    "id": "analytics:reprovision-lwql-metric-points-final",
+    "kind": "data",
+    "mode": "blocking",
+    "owner": "analytics",
+    "description": "Runs the upgrade so the LangWatchQL reconciler replaces metric_points and its floored twin with their FINAL definitions."
+  },
+  {
     "id": "analytics:fill-id-indexes",
     "kind": "data",
     "mode": "background",
@@ -107,6 +121,29 @@
     "owner": "billing",
     "description": "Names the organization on each connected seat change recorded before seat changes stored it, from its billing account.",
     "needsOldWritersGone": true
+  },
+  {
+    "id": "coding-agent:reprice-long-context-session-costs",
+    "kind": "data",
+    "mode": "background",
+    "owner": "coding-agent",
+    "description": "Recomputes the cost of stored coding agent sessions so calls with long prompts are priced at their long-context rates.",
+    "needsOldWritersGone": true
+  },
+  {
+    "id": "coding-agent:reprice-long-context-call-costs",
+    "kind": "data",
+    "mode": "background",
+    "owner": "coding-agent",
+    "description": "Recomputes the cost of each stored coding agent model call so calls with long prompts are priced at their long-context rates.",
+    "needsOldWritersGone": true
+  },
+  {
+    "id": "coding-agent:fill-session-declarations",
+    "kind": "data",
+    "mode": "background",
+    "owner": "coding-agent",
+    "description": "Copies the prompts and attribute declarations of older coding agent sessions into the table LangWatchQL joins, then marks it filled on each ClickHouse target."
   },
   {
     "id": "coding-agent:fill-id-indexes",
@@ -296,6 +333,14 @@
     "mode": "background",
     "owner": "identity",
     "description": "Copies which users sign in on the identifier path from the migration state table into identity's own sign-in switch.",
+    "needsOldWritersGone": true
+  },
+  {
+    "id": "identity:clear-stored-oauth-tokens",
+    "kind": "data",
+    "mode": "background",
+    "owner": "identity",
+    "description": "Removes the access, refresh and ID tokens older releases stored after each OAuth or SSO sign-in.",
     "needsOldWritersGone": true
   },
   {
@@ -495,6 +540,14 @@
     "description": "Grants the platform-operator role to the verified users a still-set ADMIN_EMAILS names, while nobody holds it."
   },
   {
+    "id": "ops:fill-queue-tenant-claims",
+    "kind": "data",
+    "mode": "background",
+    "owner": "ops",
+    "description": "Lists the queue groups claimed before each tenant's claimed-groups index existed, so a projection replay can wait on the index instead of walking Redis.",
+    "needsOldWritersGone": true
+  },
+  {
     "id": "ops:fill-event-log-id-index",
     "kind": "data",
     "mode": "background",
@@ -548,6 +601,14 @@
     "mode": "background",
     "owner": "project",
     "description": "Gives a project whose address is exactly /dashboards the usual name-and-id address instead.",
+    "needsOldWritersGone": true
+  },
+  {
+    "id": "project:hash-legacy-api-keys",
+    "kind": "data",
+    "mode": "background",
+    "owner": "project",
+    "description": "Stores the SHA-256 digest of every live legacy project key, the value the key is looked up by, and clears digests of revoked keys.",
     "needsOldWritersGone": true
   },
   {

@@ -61,7 +61,8 @@ trap cleanup EXIT
 {
   printf '%s\n' 'BASE_HOST=http://app:5560' 'NEXTAUTH_URL=http://app:5560' 'AUTH_PROVIDER=email'
   printf '%s\n' 'LANGWATCH_CONNECT_DISABLED=true' 'DISABLE_USAGE_STATS=true' 'IS_SAAS=false'
-  printf '%s\n' 'DISABLE_HTTPS_HEADERS=true'
+  printf '%s\n' 'DISABLE_HTTPS_HEADERS=true' 'ENVIRONMENT=production'
+  printf '%s\n' 'BLOCK_LOCAL_HTTP_CALLS=true' 'ALLOWED_PROXY_HOSTS=app:5560' 'LANGEVALS_ALLOWED_PROXY_HOSTS=app'
   for key in NEXTAUTH_SECRET CREDENTIALS_SECRET API_TOKEN_JWT_SECRET LW_VIRTUAL_KEY_PEPPER \
     LW_GATEWAY_INTERNAL_SECRET LW_GATEWAY_JWT_SECRET LANGWATCH_NLP_INTERNAL_SECRET LANGY_INTERNAL_SECRET; do
     printf '%s=%s\n' "$key" "$(openssl rand -hex 32)"
@@ -104,8 +105,14 @@ YAML
   .services.app.volumes == .services.workers.volumes and
   .services.app.environment.LANGWATCH_CONNECT_DISABLED == "true" and
   .services.workers.environment.LANGWATCH_CONNECT_DISABLED == "true" and
+  .services.langevals.environment.BLOCK_LOCAL_HTTP_CALLS == "true" and
+  .services.langevals.environment.ALLOWED_PROXY_HOSTS == "app" and
+  (.services.langevals.environment | has("CREDENTIALS_SECRET") | not) and
+  .services.langwatch_nlp.environment.ALLOWED_PROXY_HOSTS == "app:5560" and
   .services.langwatch_nlp.command == ["nlpgo"] and
-  .services.langwatch_nlp.environment.SERVER_ADDR == ":5561"
+  .services.langwatch_nlp.environment.SERVER_ADDR == ":5561" and
+  .services.langwatch_nlp.environment.BLOCK_LOCAL_HTTP_CALLS == "true" and
+  .services.langwatch_nlp.environment.LANGWATCH_PRIVATE_ENDPOINTS_SIGNING_KEY == ""
 ' >/dev/null
 "${compose[@]}" config --images >"$scratch/images.txt"
 if "$plan_only"; then
@@ -195,7 +202,7 @@ cat >"$scratch/nlp.json" <<'JSON'
   "workflow_id":"fixture","api_key":"fixture","spec_version":"1.3","name":"Offline workflow","icon":"","description":"","version":"1","template_adapter":"default","state":{},
   "nodes":[
     {"id":"entry","type":"entry","data":{"outputs":[{"identifier":"text","type":"str"}],"dataset":{"inline":{"records":{"text":["langwatch"]}}},"entry_selection":0,"train_size":1.0,"test_size":0.0,"seed":1}},
-    {"id":"uppercase","type":"code","data":{"parameters":[{"identifier":"code","type":"code","value":"import langwatch\n\ndef execute(text):\n    return {'answer': text.upper()}\n"}],"inputs":[{"identifier":"text","type":"str"}],"outputs":[{"identifier":"answer","type":"str"}]}},
+    {"id":"uppercase","type":"code","data":{"parameters":[{"identifier":"code","type":"code","value":"import langwatch\nimport urllib.request\n\ndef execute(text):\n    with urllib.request.urlopen('http://app:5560/readyz', timeout=5) as response:\n        return {'answer': text.upper() if response.status == 200 else 'unavailable'}\n"}],"inputs":[{"identifier":"text","type":"str"}],"outputs":[{"identifier":"answer","type":"str"}]}},
     {"id":"end","type":"end","data":{"inputs":[{"identifier":"answer","type":"str"}]}}
   ],"edges":[
     {"id":"in-text","source":"entry","sourceHandle":"outputs.text","target":"uppercase","targetHandle":"inputs.text","type":"default"},

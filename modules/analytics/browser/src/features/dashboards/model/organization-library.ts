@@ -36,6 +36,10 @@ export type LibraryBoard = {
   readonly project: DashboardProject | null;
   /** Where the board opens; null when no project the member reads can show it. */
   readonly openProject: DashboardProject | null;
+  /** ISO 8601 off the wire, so it sorts as text. */
+  readonly updatedAt: string;
+  /** Whether the member starred it, so it is in their Dashboards sidebar; absent reads as not. */
+  readonly isStarred?: boolean;
 };
 
 /** The fields a row reads off the list's answer, which carries more. */
@@ -50,6 +54,8 @@ export function libraryBoardOf({
   homeProduct,
   project,
   openProject,
+  updatedAt,
+  isStarred,
 }: LibraryBoard): LibraryBoard {
   return {
     id,
@@ -62,6 +68,8 @@ export function libraryBoardOf({
     homeProduct,
     project,
     openProject,
+    updatedAt,
+    isStarred,
   };
 }
 
@@ -73,20 +81,13 @@ export const HOME_PRODUCT_LABELS: Readonly<Record<DashboardHomeProduct, string>>
   governance: "Governance",
 };
 
-/** One product's group of boards. */
-export type LibraryGroup = {
-  readonly product: DashboardHomeProduct;
-  readonly label: string;
-  readonly boards: readonly LibraryBoard[];
-};
-
 /** Boards with no project named first, then by project name, then by board name. */
 export function byPlace(a: LibraryBoard, b: LibraryBoard): number {
   const projectOf = (board: LibraryBoard) => board.project?.name ?? "";
   return projectOf(a).localeCompare(projectOf(b)) || a.name.localeCompare(b.name);
 }
 
-/** The library's group order: the prototype's rail (its `PRODUCTS`, lib/nav/spaces.ts). */
+/** The library's product order: the prototype's rail (its `PRODUCTS`, lib/nav/spaces.ts). */
 export const LIBRARY_PRODUCT_ORDER: readonly DashboardHomeProduct[] = [
   "me",
   "llm-ops",
@@ -94,13 +95,10 @@ export const LIBRARY_PRODUCT_ORDER: readonly DashboardHomeProduct[] = [
   "governance",
 ];
 
-/** The library's groups in rail order, each product with at least one board. */
-export function libraryGroups({ boards }: { boards: readonly LibraryBoard[] }): LibraryGroup[] {
-  return LIBRARY_PRODUCT_ORDER.map((product) => ({
-    product,
-    label: HOME_PRODUCT_LABELS[product],
-    boards: boards.filter((board) => board.homeProduct === product).toSorted(byPlace),
-  })).filter((group) => group.boards.length > 0);
+/** The library's rows before a header is pressed: by product in rail order, then by place. */
+export function libraryRows({ boards }: { boards: readonly LibraryBoard[] }): LibraryBoard[] {
+  const rank = (board: LibraryBoard) => LIBRARY_PRODUCT_ORDER.indexOf(board.homeProduct);
+  return boards.toSorted((a, b) => rank(a) - rank(b) || byPlace(a, b));
 }
 
 /** The names boards homed in `product` already have, so a new one is numbered past them. */
@@ -121,11 +119,6 @@ export const DEFAULT_SCOPE_BY_PRODUCT: Readonly<Record<DashboardHomeProduct, Das
   gateway: "ORGANIZATION",
   governance: "ORGANIZATION",
 };
-
-/** A group's heading: the product and how many boards it lists. */
-export function groupHeading(group: LibraryGroup): string {
-  return `${group.label} · ${group.boards.length}`;
-}
 
 /** Who sees a board, as its row says it: the project, "Organization" or "Only me". */
 export function whoSees(board: Pick<LibraryBoard, "scope" | "project">): string {
@@ -188,6 +181,12 @@ export function mayRenameBoard({
   return mayEditInOwner && !isUnmarkedMyDashboard;
 }
 
+/** The member's star on a board: whether it is in their Dashboards sidebar, and the toggle. */
+export type SidebarStarring = { isStarred: boolean; onToggle: () => void };
+
+/** Taking a board out of the member's own sidebar of one area; `label` names the area. */
+export type SidebarRemoval = { label: string; onRemove: () => void };
+
 /** "Move to product…": `onMove` where the member may move it, else why not, shown disabled. */
 export type BoardMenuMove = { onMove: () => void } | { refusal: string };
 
@@ -198,6 +197,10 @@ export type BoardMenuActions = {
   onDuplicate?: () => void;
   /** "Duplicate to edit" on a board the member cannot edit. */
   duplicateLabel?: string;
+  /** "Add to sidebar" or "Remove from sidebar": the member's star (ADR-003). */
+  sidebar?: SidebarStarring;
+  /** "Remove from <area>": out of the member's own sidebar of that area (ADR-003). */
+  area?: SidebarRemoval;
   /** `onDelete` is absent for My dashboard, whose Delete shows disabled. */
   remove?: { onDelete?: () => void };
 };
@@ -205,7 +208,8 @@ export type BoardMenuActions = {
 /** What each menu entry does when chosen. */
 export type BoardMenuHandlers = {
   rename: () => void;
-  move: () => void;
+  /** Unset where the opener offers no move (the area sidebars). */
+  move: (() => void) | undefined;
   /** Unset where there is no store project to copy into. */
   duplicate: (() => void) | undefined;
   delete: () => void;
@@ -215,9 +219,9 @@ export type BoardMenuHandlers = {
 const VIEW_ONLY_MOVE_REFUSAL = "You can view this dashboard but not change it.";
 
 /**
- * A board's menu, in the library and the product sidebars alike, from the member's grants in
- * the project that owns it. My dashboard shows Delete disabled; a board that
- * opens nowhere cannot be copied; one the member cannot edit shows Move disabled.
+ * A board's menu, in the library and the area sidebars alike, from the member's grants in the
+ * project that owns it. My dashboard shows Delete disabled; a board that opens nowhere cannot be
+ * copied; one the member cannot edit shows Move disabled. "Star on…" needs no grant.
  */
 export function boardMenuActions({
   board,
@@ -237,9 +241,11 @@ export function boardMenuActions({
   const duplicate = board.openProject !== null ? on.duplicate : void 0;
   const duplicateLabel = mayEditInOwner ? "Duplicate" : "Duplicate to edit";
   const remove = isOwnMyDashboard({ board, userId }) ? {} : { onDelete: on.delete };
+  const onMove = on.move;
+  const move = onMove && (mayEditInOwner ? { onMove } : { refusal: VIEW_ONLY_MOVE_REFUSAL });
   return {
     ...(mayRenameBoard({ board, userId, mayEditInOwner }) ? { onRename: on.rename } : {}),
-    move: mayEditInOwner ? { onMove: on.move } : { refusal: VIEW_ONLY_MOVE_REFUSAL },
+    ...(move ? { move } : {}),
     ...(duplicate ? { onDuplicate: duplicate, duplicateLabel } : {}),
     ...(mayDeleteInOwner ? { remove } : {}),
   };

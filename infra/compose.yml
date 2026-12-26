@@ -106,6 +106,9 @@ services:
     environment:
       - LANGWATCH_ENDPOINT=http://app:5560
       - SERVER_ADDR=:5561
+      # The engine verifies private endpoint bindings and must never sign them (ADR-203):
+      # blank the signing key the shared .env files hold.
+      - LANGWATCH_PRIVATE_ENDPOINTS_SIGNING_KEY=
 
   langevals:
     image: ${LANGEVALS_IMAGE:-langwatch/langevals:latest}
@@ -115,6 +118,10 @@ services:
     pull_policy: ${LANGEVALS_PULL_POLICY:-always}
     environment:
       - DISABLE_EVALUATORS_PRELOAD=true
+      - LANGWATCH_NLP_SERVICE=http://langwatch_nlp:5561
+      # Pass only the outbound policy. LangEvals accepts hostnames, without NLP's port syntax.
+      - BLOCK_LOCAL_HTTP_CALLS=${BLOCK_LOCAL_HTTP_CALLS:-false}
+      - ALLOWED_PROXY_HOSTS=${LANGEVALS_ALLOWED_PROXY_HOSTS:-}
 
   postgres:
     image: postgres:16

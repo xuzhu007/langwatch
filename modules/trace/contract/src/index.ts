@@ -42,6 +42,7 @@ export * from "./explorer/actions/index.ts";
 export * from "./features/evaluation/trace-instant-eval-chips.ts";
 export * from "./features/evaluation/trace-instant-eval.schemas.ts";
 export * from "./features/braid/trace-braid.schemas.ts";
+export * from "./features/ops/trace-ops.schemas.ts";
 export * from "./features/query/trace-langwatch-ql-filter.ts";
 export * from "./features/query/trace-query-analysis.ts";
 export * from "./features/query/trace-query-ast.ts";
@@ -66,6 +67,7 @@ export {
   type TraceMessagesSide,
   type TracePreconditionSampleInput,
   type TraceRenderedSpanMessages,
+  type TraceStartTime,
   type TraceSuggestionTarget,
   type TraceUsageCount,
   type ScenarioRoleMetrics,
