@@ -1,40 +1,18 @@
 /** Save-time address refusals on an A2A target's upstream and Agent Card URLs. */
 import dns from "node:dns/promises";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { AppendGatewayAuditInput } from "../repositories/gateway-audit.repository.ts";
 import { MemoryGatewayA2aTargetRepository } from "../repositories/memory/memory.gateway-a2a-target.repository.ts";
 import { MemoryGatewayChangeEventsRepository } from "../repositories/memory/memory.gateway-change-event.repository.ts";
+import { useA2aTargetDns } from "./support/a2a-target-dns.fixture.ts";
 import {
   a2aTargetBase as base,
   a2aTargetService as service,
 } from "./support/a2a-target.fixture.ts";
 
-/** What each name resolves to here; any other name has no records. */
-const RECORDS: Record<string, { A?: string[]; AAAA?: string[] }> = {
-  "billing.acme.test": { A: ["93.184.216.34"] },
-  localhost: { A: ["127.0.0.1"], AAAA: ["::1"] },
-  "127.0.0.1.nip.io": { A: ["127.0.0.1"] },
-  "10.0.0.5.nip.io": { A: ["10.0.0.5"] },
-  "mixed.acme.test": { A: ["93.184.216.34", "192.168.1.10"] },
-  "metadata-alias.acme.test": { A: ["169.254.169.254"] },
-  "agents.on-prem.acme.test": { A: ["10.1.2.3"] },
-};
-
-beforeEach(() => {
-  vi.spyOn(dns, "resolve").mockImplementation((async (
-    hostname: string,
-    recordType: "A" | "AAAA",
-  ) => {
-    const records = RECORDS[hostname]?.[recordType];
-    if (!records)
-      throw Object.assign(new Error(`queryA ENOTFOUND ${hostname}`), { code: "ENOTFOUND" });
-    return records;
-  }) as never);
-});
-
-afterEach(() => vi.restoreAllMocks());
+useA2aTargetDns();
 
 const strict: { blockLocal: boolean; allowedHosts: string[] } = {
   blockLocal: true,

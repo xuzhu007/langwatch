@@ -6,12 +6,15 @@ import type { AppendGatewayAuditInput } from "../repositories/gateway-audit.repo
 import { MemoryGatewayA2aTargetRepository } from "../repositories/memory/memory.gateway-a2a-target.repository.ts";
 import { MemoryGatewayChangeEventsRepository } from "../repositories/memory/memory.gateway-change-event.repository.ts";
 import { a2aTargetToDto } from "../rules/gateway-a2a-target.rules.ts";
+import { useA2aTargetDns } from "./support/a2a-target-dns.fixture.ts";
 import {
   FOREIGN_PROJECT_ID,
   a2aTargetBase as base,
   a2aTargetService as service,
   sealedA2aTargetRepository,
 } from "./support/a2a-target.fixture.ts";
+
+useA2aTargetDns();
 
 const validationFailureSchema = z.object({
   issues: z.array(z.object({ path: z.array(z.unknown()), code: z.string() })),
