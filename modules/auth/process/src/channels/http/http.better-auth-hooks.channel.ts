@@ -696,6 +696,7 @@ const admitArrival = async ({
   account,
   domain,
   assertedEmail,
+  mintedSessionId,
 }: {
   collaborators: BetterAuthHookCollaborators;
   repo: BetterAuthHooksRepository;
@@ -705,6 +706,7 @@ const admitArrival = async ({
   domain: string;
   /** What the provider asserted in this sign-in; the stored address may have moved since. */
   assertedEmail: string | null;
+  mintedSessionId: string | undefined;
 }): Promise<SsoMigrationAccountLinkDecision> => {
   const migration = await decideMigrationLink({ collaborators, repo, account, userId: user.id });
   if (migration.kind === "reject") return migration;
@@ -722,6 +724,7 @@ const admitArrival = async ({
     domain,
     account: { providerId: account.providerId, accountId: account.accountId },
     assertedEmail,
+    mintedSessionId,
   });
   return migration;
 };
@@ -757,12 +760,15 @@ export const afterAccountCreate = async ({
   repo,
   account,
   assertedEmail,
+  mintedSessionId,
   collaborators,
 }: {
   repo: BetterAuthHooksRepository;
   account: { userId: string; providerId: string; accountId: string };
   /** The address the provider asserted in this sign-in, null when it asserted none. */
   assertedEmail: string | null;
+  /** The session this sign-in already minted, where the engine committed it before this hook. */
+  mintedSessionId?: string;
   collaborators: BetterAuthHookCollaborators;
 }): Promise<void> => {
   try {
@@ -785,6 +791,7 @@ export const afterAccountCreate = async ({
       account,
       domain,
       assertedEmail,
+      mintedSessionId,
     });
     // A pair's own callback is settled by the decision above: the legacy
     // `ssoDomain` branch below would reconcile away the other side's account.
@@ -821,6 +828,7 @@ export const afterAccountUpdate = async ({
   repo,
   account,
   assertedEmail,
+  mintedSessionId,
   collaborators,
   findGoverningConnections,
 }: {
@@ -828,6 +836,8 @@ export const afterAccountUpdate = async ({
   account: { userId: string; providerId: string; accountId: string };
   /** The address the provider asserted in this sign-in, null when it asserted none. */
   assertedEmail: string | null;
+  /** The session this sign-in already minted, where the engine committed it before this hook. */
+  mintedSessionId?: string;
   collaborators: BetterAuthHookCollaborators;
   findGoverningConnections: FindGoverningConnections;
 }): Promise<void> => {
@@ -861,6 +871,7 @@ export const afterAccountUpdate = async ({
       account,
       domain,
       assertedEmail,
+      mintedSessionId,
     });
     if (migration.kind !== "not_migrating") return;
     if (!user.pendingSsoSetup) return;
@@ -1019,6 +1030,7 @@ export function createBeforeSessionCreateHook({
       });
     }
     const claims = await mintClaims({ userId: session.userId, path, context, sessionClaims });
+    sessionClaims.evidence.recordMintedSession({ userId: session.userId, token: session.token });
     // An account that never signed in is minting the session its sign-up started.
     return mintedSession({ session, claims, startedBySignUp: user?.lastLoginAt === null });
   };
@@ -1055,6 +1067,8 @@ export type SessionMintClaims = Readonly<{
     | "recordAuthenticatedCallbackAccount"
     | "findSsoAccountIssuers"
     | "findSsoAssertedEmails"
+    | "recordMintedSession"
+    | "findMintedSessionTokens"
   >;
 }>;
 
