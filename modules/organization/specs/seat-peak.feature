@@ -209,6 +209,13 @@ Feature: The most seats an organization held at once in a month
 
   Rule: counting opens once for every organization that existed before it
 
+    @integration
+    Scenario: A large opening snapshot commits all its holder batches together
+      Given an organization with more than a thousand seated members
+      When the second batch of holders fails
+      Then neither the first batch nor the opening counts are stored
+      And retrying the snapshot stores all the holders and the correct seat counts
+
     @unit
     Scenario: The opening snapshot step opens every organization not yet counted, a page at a time
       Given three organizations, one of them counted already

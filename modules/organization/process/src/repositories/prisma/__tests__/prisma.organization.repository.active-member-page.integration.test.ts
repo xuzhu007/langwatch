@@ -94,10 +94,10 @@ describe.skipIf(!DB_URL)("PrismaOrganizationRepository active member page", () =
         data: extra.map((id) => ({ id, email: `${id}@acme.test` })),
       });
       await prisma.organizationUser.createMany({
-        data: [
-          ...extra.map((userId) => ({ userId, organizationId: acme, role: "MEMBER" as const })),
-          { userId: active, organizationId: beta, role: "MEMBER" },
-        ],
+        data: extra.map((userId) => ({ userId, organizationId: acme, role: "MEMBER" as const })),
+      });
+      await prisma.organizationUser.create({
+        data: { userId: active, organizationId: beta, role: "MEMBER" },
       });
       const page = await repository.findActiveMemberPage({ afterId: prefix, limit: 2 });
       const batches: string[][] = [];
@@ -117,12 +117,10 @@ describe.skipIf(!DB_URL)("PrismaOrganizationRepository active member page", () =
       ]);
     } finally {
       await prisma.organizationUser.deleteMany({
-        where: {
-          OR: [
-            { organizationId: acme, userId: { in: extra } },
-            { organizationId: beta, userId: active },
-          ],
-        },
+        where: { organizationId: acme, userId: { in: extra } },
+      });
+      await prisma.organizationUser.deleteMany({
+        where: { organizationId: beta, userId: active },
       });
       await prisma.user.deleteMany({ where: { id: { in: extra } } });
     }

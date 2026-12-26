@@ -70,6 +70,8 @@ function placeHolder({ state, row }: { state: SeatPeakState; row: HolderRow }): 
 /** Waiting on another fold of the same organization counts against this; Prisma's 5s is short. */
 const SEAT_PEAK_FOLD_TIMEOUT_MS = 60_000;
 const SEAT_PEAK_FOLD_MAX_WAIT_MS = 10_000;
+// Bound Prisma's query compilation work without releasing the organization's transaction lock.
+const HOLDER_INSERT_BATCH_SIZE = 500;
 
 /** The seat peak's counts, holder and month rows in Postgres (ADR-002 §2). */
 export class PrismaOrganizationSeatPeakRepository extends OrganizationSeatPeakRepository {
@@ -183,9 +185,10 @@ export class PrismaOrganizationSeatPeakRepository extends OrganizationSeatPeakRe
         update: data,
       });
     }
-    if (writes.createdHolders.length > 0) {
+    for (let start = 0; start < writes.createdHolders.length; start += HOLDER_INSERT_BATCH_SIZE) {
+      const batch = writes.createdHolders.slice(start, start + HOLDER_INSERT_BATCH_SIZE);
       await transaction.organizationSeatPeakHolder.createMany({
-        data: writes.createdHolders.map((row) => ({
+        data: batch.map((row) => ({
           organizationId,
           holderKind: row.kind,
           holderId: row.holderId,
