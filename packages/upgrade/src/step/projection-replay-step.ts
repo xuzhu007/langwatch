@@ -119,6 +119,9 @@ export function defineProjectionReplayStep({
         if (dryRun) return;
         const next = withPaged(report);
         saving = saving.then(() => checkpoint.save({ report: next }));
+        // A save can fail while the lane is reading its next tenant. Observe each rejection
+        // immediately and keep the original chain rejected so later writes stop and the step fails.
+        void saving.catch(() => undefined);
       };
       const paging = pagingLedger({ paged, save: () => save(progress), saved: () => saving });
       const onBatchComplete = (batch: { batchNum: number; totalBatches: number }) =>

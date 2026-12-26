@@ -58,6 +58,13 @@ Feature: A module fills a new read model at deploy by replaying a projection lan
     Then the step saves its progress with the cursor it started from, renewing its lease
 
   @unit
+  Scenario: A refused checkpoint fails the replay without stopping the worker
+    Given a replay that continues reading tenants while its checkpoints are saved
+    When the ledger refuses a checkpoint before the next tenant completes
+    Then the worker handles the refusal while the replay is still running
+    And the replay reports that failure without writing any later checkpoint
+
+  @unit
   Scenario: A lane no registered pipeline declares is refused by name
     When a step replays a lane no registered pipeline declares, local or peer
     Then the run fails with "projection_lane_not_found" naming the lane

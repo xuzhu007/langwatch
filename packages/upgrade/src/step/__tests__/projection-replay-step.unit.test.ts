@@ -1,7 +1,9 @@
 /** Spec: specs/upgrade/projection-replay-step.feature. */
+import { setImmediate as nextTurn } from "node:timers/promises";
+
 import { describe, expect, it } from "vitest";
 
-import type { MigrationStepReport } from "../migration-step.ts";
+import type { MigrationStepCheckpoint, MigrationStepReport } from "../migration-step.ts";
 import {
   PROJECTION_REPLAY_FROM_START,
   PROJECTION_REPLAY_PAGED,
@@ -90,12 +92,14 @@ function pagingReplayer({ cut }: { cut: boolean }) {
 function runOnce({
   replayer,
   resumeFrom,
+  save,
   dryRun = false,
   signal = new AbortController().signal,
   trailingPass,
 }: {
   replayer: LaneReplayer;
   resumeFrom: MigrationStepReport | null;
+  save?: MigrationStepCheckpoint["save"];
   dryRun?: boolean;
   signal?: AbortSignal;
   trailingPass?: boolean;
@@ -109,7 +113,7 @@ function runOnce({
     ...(trailingPass === undefined ? {} : { trailingPass }),
   });
   const report = step.run({
-    checkpoint: { resumeFrom, save: async ({ report: next }) => void saved.push(next) },
+    checkpoint: { resumeFrom, save: save ?? (async ({ report: next }) => void saved.push(next)) },
     dryRun,
     signal,
     log: { info: () => undefined, warn: () => undefined },
@@ -174,6 +178,40 @@ describe("defineProjectionReplayStep", () => {
         .report;
 
       expect(replayer.sinces).toEqual([PROJECTION_REPLAY_FROM_START]);
+    });
+  });
+
+  describe("given a checkpoint refused while the lane is still reading", () => {
+    /** @scenario "A refused checkpoint fails the replay without stopping the worker" */
+    it("reports the refusal to the step and never writes the later tenant", async () => {
+      const refused = new Error("deadline passed, checkpoint refused");
+      const attempted: MigrationStepReport[] = [];
+      const { report } = runOnce({
+        resumeFrom: null,
+        save: async ({ report }) => {
+          attempted.push(report);
+          throw refused;
+        },
+        replayer: {
+          async replayLane({ lane, onTenantComplete }) {
+            for (const tenantId of ["first", "second"]) {
+              onTenantComplete?.({ tenantId, replayedThrough: CURSOR });
+              // Node reports an unhandled rejection before control returns from the next read.
+              await nextTurn();
+            }
+            return {
+              lane,
+              kind: "fold",
+              aggregatesReplayed: 2,
+              totalEvents: 2,
+              replayedThrough: CURSOR,
+            };
+          },
+        },
+      });
+
+      await expect(report).rejects.toBe(refused);
+      expect(attempted.map((entry) => entry.lastTenantDone)).toEqual(["first"]);
     });
   });
 
