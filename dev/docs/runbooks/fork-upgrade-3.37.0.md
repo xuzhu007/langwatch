@@ -173,6 +173,14 @@ BLOCK_LOCAL_HTTP_CALLS=true
 - 使用 LangWatchQL、SQL 工作台和依赖它们的仪表板或即时评测时，需 [ClickHouse 26.8+](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse) 及匹配的受限身份、视图和授权。外接 ClickHouse 时，确认每个节点的 `custom_settings_prefixes` 包含 `custom_`。按[上游权限说明](../../../docs/self-hosting/deployment/docker-compose.mdx)由 DBA 审核创建用户、角色、命名集合以及 PostgreSQL 角色的权限。切换前用实际只读身份验证查询和项目隔离。若未使用这些功能且业务库 DDL 由 DBA 管理，给一次性任务和 workers 设置 `SKIP_LWQL_PROVISION=true`。仓库默认 ClickHouse 0.4.0 内置 25.10.2.65，验证范围为常规自托管功能。
 - `SKIP_LWQL_PROVISION=true` 或 `1` 同时跳过启动时的 LWQL 配置和 worker 每五分钟触发的自动修复，避免用日常账号执行 DDL。已由 DBA 配好的环境仍可执行项目键映射回填。此开关不跳过 Prisma、升级账本或 ClickHouse Goose 迁移。
 
+### ClickHouse 并发与回填
+
+在目标节点查询 `SELECT value FROM system.server_settings WHERE name = 'max_concurrent_queries'`。同时核对用户配额、其他业务和代理的限制。在 app、workers 和迁移任务的环境中，按每个节点实际可用的上限设置 `CLICKHOUSE_SERVER_MAX_CONCURRENT_QUERIES`。用 `CLICKHOUSE_CLIENT_REPLICAS` 指明同时连接的进程总数，计入扩容和升级时的峰值。单节点保持 `CLICKHOUSE_SERVER_NODES=1`。只有连接确实分摊到多个节点时才提高节点数。
+
+例如单节点上限为 50、4 个进程各使用 1 个客户端时，预留 30% 后自动计算为每个客户端 8 个连接。显式设置的 `CLICKHOUSE_MAX_OPEN_CONNECTIONS` 会覆盖这个值。旧配置若已指定，需一并核对。上述数字仅用于说明计算方式。
+
+大规模回填时如果持续出现 ClickHouse 错误 202（`TOO_MANY_SIMULTANEOUS_QUERIES`），先检查服务器配额、各进程连接数和其他并发作业，再安排错峰或下调连接上限。不要直接增加 worker 数量。恢复后核对升级账本、失败队列和实际写入结果。
+
 ### 密钥和删除操作的上线检查
 
 - ClickHouse 受限身份使用上游的 `password_sha256_hex` 格式。显式配置 `LWQL_CLICKHOUSE_PASSWORD` 时，使用密钥管理系统生成的独立高熵随机值。限制对配置文件、渲染产物和数据库账号定义的读取，禁止使用个人密码。自动派生模式要保留原密钥，确保升级任务、API 和 worker 一致。
