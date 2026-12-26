@@ -18,6 +18,22 @@
 - **数据库锁**。57 项 PostgreSQL 迁移新增 22 张表，扩展既有表并增加索引和枚举值。包含 `PlusAddressDomain` 的初始数据及 Prisma 登记。普通建索引会阻塞写入，重点评估 `Session`、`Subscription`、`Project` 和 `GatewayRealtimeSession`。有重复有效订阅时，上游保留旧行并告警，需单独处理。需要并发预建索引时按原迁移注释在事务外操作，先核对前置列、重复数据与索引有效性。
 - **ClickHouse**。新建 `eval_results`、`trace_removals`、`coding_agent_session_declarations` 和一个物化视图，并给三张原表加列。评测结果和会话声明带保留期 TTL。沿用 fork 的单节点 Atomic 兼容和 Replicated 集群分支。
 
+## 本次合并保留了哪些定制
+
+以 3.31.0 上游标签为共同基线，逐项核对本 fork 的改动与 3.37.0 的实现。下列验收项也适用于在还原环境复测实际内网配置。
+
+| 既有改动                     | 本次处理                                                                             | 上线前验收                                                       |
+| ---------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| #65、#68 自定义模型          | 保留正数 Max Tokens 的保存、回显及非正值过滤，兼容上游新增请求头                     | 保存自定义模型后重新打开，调用判分模型时检查参数                 |
+| #67 嵌套表单                 | Dialog 和 Drawer 使用上游提交隔离逻辑，保留本地回归用例                              | 在模型外层表单中保存弹窗，仅提交内层一次                         |
+| #66 单条 Trace               | 保留 ClickHouse 单条读取关闭延迟物化的设置，保留上游时间范围处理                     | 打开旧 Trace，核对详情和汇总，重放旧事件时不触发新评测           |
+| #60、#61 检索与本地化        | 保留未加引号的值中包含冒号、默认七天、本地时间和 CSV 的 UTF-8 BOM，兼容上游解析器    | 按含冒号的值查询，核对导出范围和中文列                           |
+| #53、#54、#55 批量标注及导出 | 保留分批按 ID 取数、空集合跳过请求、按当前过滤条件导出                               | 空队列不拉取全量 Trace，大批量标注和过滤后导出均正确             |
+| #69、#70 内网部署            | 保留自建镜像、离线静态资源、HTTP 剪贴板降级、自托管 Trace 数量策略和内网代理精确授权 | 断开出网后登录、复制、邀请用户、调用内网模型，检查无意外公网依赖 |
+| 纯 HTTP 邀请用户             | 直接使用上游时间与递增序号生成临时行 ID，沿用本地无 `crypto.randomUUID` 的回归用例   | 在非安全上下文连续添加多名成员，逐行编辑且互不影响               |
+
+本次额外移植了上游 [#11084](https://github.com/langwatch/langwatch/pull/11084) 中适用于 3.37.0 的修复。采用 SAML 或 Entra ID 的部署需用测试用户验证首次登录，确认本次新会话可用，身份确认前的旧会话失效。Worker 积压时首次登录可能等待身份事件处理，观察身份迁移告警和反向代理超时。上游 [#11204](https://github.com/langwatch/langwatch/pull/11204) 仅更新租户隔离测试的样本时间，生产数据保留期沿用上游配置。
+
 ## DBA 执行 PostgreSQL 工单
 
 [下载增量 SQL](dba-3.37.0/postgresql-3.31.0-to-3.37.0.sql) 和[只读验收 SQL](dba-3.37.0/verify.sql)。确认部署对应的数据库和业务 schema。示例使用仓库默认的 `mydb`，连接采用 DBA 的 psql 配置。停写后以对象所有者或等效迁移角色在一个会话执行完整增量文件，该角色还需能建临时表。
@@ -69,7 +85,7 @@ BLOCK_LOCAL_HTTP_CALLS=true
 ```
 
 - NLP 在 `ENVIRONMENT=production` 等部署环境强制开启出站限制。向 app、workers 和 NLP 注入同一非空 `LANGWATCH_NLP_INTERNAL_SECRET`。通过 `ALLOWED_PROXY_HOSTS` 精确列出获准模型主机。NLP 支持 `主机:端口`，其他组件按各自规则匹配。Compose 的 LangEvals 单独使用 `LANGEVALS_ALLOWED_PROXY_HOSTS`，仅填逗号分隔的主机名。Helm 对应 `langevals.security.allowedProxyHosts`。元数据地址始终禁止。启用私有模型端点时按上游配置分发验证公钥，NLP 容器不应持有签名私钥。
-- 使用 LangWatchQL、SQL 工作台和依赖它们的仪表板或即时评测时，需 [ClickHouse 26.8+](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse) 及匹配的受限身份、视图和授权，相关供应按实际部署由 DBA 审核。若未使用这些功能且业务库 DDL 由 DBA 管理，给一次性任务和 workers 设置 `SKIP_LWQL_PROVISION=true`。仓库默认 ClickHouse 0.4.0 内置 25.10.2.65，验证范围为常规自托管功能。
+- 使用 LangWatchQL、SQL 工作台和依赖它们的仪表板或即时评测时，需 [ClickHouse 26.8+](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse) 及匹配的受限身份、视图和授权。外接 ClickHouse 时，确认每个节点的 `custom_settings_prefixes` 包含 `custom_`。按[上游权限说明](../../../docs/self-hosting/deployment/docker-compose.mdx)由 DBA 审核创建用户、角色、命名集合以及 PostgreSQL 角色的权限。切换前用实际只读身份验证查询和项目隔离。若未使用这些功能且业务库 DDL 由 DBA 管理，给一次性任务和 workers 设置 `SKIP_LWQL_PROVISION=true`。仓库默认 ClickHouse 0.4.0 内置 25.10.2.65，验证范围为常规自托管功能。
 
 ## 分阶段切换和回退
 
@@ -96,6 +112,16 @@ compose=(docker compose --project-directory . -p "${PROJECT_NAME:?}" --env-file 
 
 升级任务按发布顺序在共享库及每个私有路由执行原版 [Goose SQL](../../../packages/clickhouse-migrations/migrations)，升级身份需要相应 ClickHouse DDL 权限。若由 DBA 执行，请由 DBA 使用受控凭据运行同一镜像的升级任务，保持 Goose、各路由及升级账本一致。随后在**每个业务库**执行[只读 ClickHouse 验收](dba-3.37.0/clickhouse-verify.sql)，每库 72 行 `ok` 全为 `1`。
 
-观察两个阻塞步骤和六个后台步骤，检查 `upgrade status --json`、迁移日志和租户状态。旧服务异常退出时，心跳过期前部分步骤会等待旧写入者退出，待过期后重跑 `system-migrations-pass`。检查旧 API Key 上报、新旧 Trace 回读、附件、内网模型调用、HTTP 登录和复制、搜索与 CSV、批量标注、模型 Max Tokens 读写后再放开流量。
+观察两个阻塞步骤和六个后台步骤，检查 `upgrade status --json`、迁移日志和租户状态。旧服务异常退出时，心跳过期前部分步骤会等待旧写入者退出，待过期后重跑 `system-migrations-pass`。
+
+已有 3.31 账本通常无需人工确认。若旧实例首次补录账本，或账本记录过回滚到不支持写入者登记的版本，部分后台任务会额外等待 30 分钟。可以等待宽限期结束。只有逐一核实所有环境、节点和定时任务中的旧写入者均已退出且不会重启后，才可执行以下确认。它不会代替在线进程的版本检查。
+
+```bash
+"${compose[@]}" run --rm --no-deps -w /app/apps/tasks workers pnpm task upgrade old-writers-gone
+"${compose[@]}" run --rm --no-deps -w /app/apps/tasks workers pnpm task system-migrations-pass
+"${compose[@]}" run --rm --no-deps -w /app/apps/tasks workers pnpm task upgrade status --json
+```
+
+检查旧 API Key 上报、新旧 Trace 回读、附件、内网模型调用、HTTP 登录和复制、搜索与 CSV、批量标注、模型 Max Tokens 读写后再放开流量。
 
 回退时停流并停止新版 app、workers，恢复原来三个镜像与配置，保留兼容扩展的 schema，先校验旧数据与新写入的回读。若要恢复已清理的令牌、成本或 TTL 已删除的数据，按同一时点恢复对应存储并对账切换后新增数据。不要手动删除 Prisma 或 Goose 记录来强制重跑。
