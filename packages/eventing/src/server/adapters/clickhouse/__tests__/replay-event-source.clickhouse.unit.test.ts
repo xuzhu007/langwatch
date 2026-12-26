@@ -223,6 +223,7 @@ describe("EventingClickHouseReplayEventSource", () => {
       const [sizes, read] = client.query.mock.calls.map(([request]) => request);
       expect(sizes.sql).not.toContain("EventPayload,");
       expect(sizes.settings).toMatchObject({ query_plan_execute_functions_after_sorting: 0 });
+      expect(read.settings).toMatchObject({ max_threads: 1, max_block_size: 64 });
       expect(read.params).toMatchObject({ maxCutoffTimestamp: 1, maxCutoffEventId: "event_1" });
       expect(read.sql).not.toContain("LIMIT");
     });

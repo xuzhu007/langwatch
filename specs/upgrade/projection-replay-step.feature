@@ -277,6 +277,7 @@ Feature: A module fills a new read model at deploy by replaying a projection lan
     Given an aggregate's next events whose payloads together pass the page's byte cap
     When the page is read
     Then it ends at the last event whose payload fits, sized without sorting a payload
+    And the server reads the payloads in small blocks even when a merged part holds many pages
     And copies of one event not yet merged are sized together and never split across pages
     And an event over the cap alone is a page of its own
 

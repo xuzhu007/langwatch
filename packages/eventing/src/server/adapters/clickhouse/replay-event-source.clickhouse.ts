@@ -730,11 +730,15 @@ function eventPageWhere({
 const PAGE_LIMIT = "LIMIT {batchSize:UInt32}";
 
 /**
- * A page decompresses every payload granule holding one of its rows, whole; parallel streams read
- * one such granule per part at once and multiply its memory. One stream bounds a page near one
- * granule plus its own rows.
+ * Parallel streams decompress payload granules from several parts at once.
  */
 const PAGE_READ_SETTINGS = { max_threads: 1 } as const;
+
+/**
+ * ClickHouse 25.10 can decode a large block from a merged part before filtering by
+ * timestamp. With 100 KB events, even a 31-row page can exceed an 80 MB query cap.
+ */
+const PAYLOAD_PAGE_READ_SETTINGS = { ...PAGE_READ_SETTINGS, max_block_size: 64 } as const;
 
 /**
  * The planner runs functions after a sort by default, so a part with no String size stream would
@@ -864,7 +868,7 @@ export async function batchLoadAggregateEvents({
     ${where.sql}
     ${maxPayloadBytes === undefined ? PAGE_LIMIT : ""}`,
     params: where.params,
-    settings: PAGE_READ_SETTINGS,
+    settings: maxPayloadBytes === undefined ? PAGE_READ_SETTINGS : PAYLOAD_PAGE_READ_SETTINGS,
   });
 
   return rows.map((row) => rowToEvent(row, lean));
