@@ -14,25 +14,27 @@ import { expect, test } from "../test.ts";
 import {
   LICENCE_FAMILY,
   givenLicenceIsInstalled,
-  givenNoPastedLicence,
-  thenEveryFeatureAnswers,
-  thenNoPastedLicence,
-  thenUploadIsRefused,
+  removePastedLicence,
+  expectEnterpriseFeaturesAvailable,
+  expectNoPastedLicence,
+  expectUploadRefused,
 } from "./licence-family.ts";
 
 /** Feature: Licence journeys on a self-hosted stack (specs/e2e/licence-journeys.feature). */
 test.describe("Licence journeys on sh-licensed", () => {
   test.beforeEach(async ({ page }) => {
     requireDeploymentMode({ mode: "sh-licensed" });
-    await givenNoPastedLicence({ page });
+    await removePastedLicence({ page });
+    await expectNoPastedLicence({ page });
   });
   test.afterEach(async ({ page }) => {
-    await givenNoPastedLicence({ page });
+    await removePastedLicence({ page });
+    await expectNoPastedLicence({ page });
   });
 
   /** @scenario "A configured licence entitles the organization before anything is pasted" */
   test("a configured licence entitles the organization", async ({ page }) => {
-    await thenEveryFeatureAnswers({ page });
+    await expectEnterpriseFeaturesAvailable({ page });
   });
 
   /** @scenario "An administrator pastes a valid licence key on the licence page" */
@@ -50,27 +52,27 @@ test.describe("Licence journeys on sh-licensed", () => {
 
   /** @scenario "A licence with one payload byte changed is refused" */
   test("a tampered licence is refused", async ({ page }) => {
-    await thenUploadIsRefused({
+    await expectUploadRefused({
       page,
       licenseKey: LICENCE_FAMILY.tamperedByte,
       code: "license_key_invalid",
     });
-    await thenNoPastedLicence({ page });
+    await expectNoPastedLicence({ page });
   });
 
   /** @scenario "A licence signed by a key the stack does not trust is refused" */
   test("a licence signed by another key is refused", async ({ page }) => {
-    await thenUploadIsRefused({
+    await expectUploadRefused({
       page,
       licenseKey: LICENCE_FAMILY.otherKey,
       code: "license_key_invalid",
     });
-    await thenNoPastedLicence({ page });
+    await expectNoPastedLicence({ page });
   });
 
   /** @scenario "A licence whose plan was swapped after signing is refused" */
   test("a licence with a swapped plan is refused", async ({ page }) => {
-    await thenUploadIsRefused({
+    await expectUploadRefused({
       page,
       licenseKey: LICENCE_FAMILY.swappedPlan,
       code: "license_key_invalid",
@@ -79,7 +81,7 @@ test.describe("Licence journeys on sh-licensed", () => {
 
   /** @scenario "Text that is not a licence is refused" */
   test("text that is not a licence is refused", async ({ page }) => {
-    await thenUploadIsRefused({
+    await expectUploadRefused({
       page,
       licenseKey: LICENCE_FAMILY.notALicence,
       code: "license_key_invalid",
@@ -88,12 +90,12 @@ test.describe("Licence journeys on sh-licensed", () => {
 
   /** @scenario "An expired licence is refused on upload" */
   test("an expired licence is refused", async ({ page }) => {
-    await thenUploadIsRefused({
+    await expectUploadRefused({
       page,
       licenseKey: LICENCE_FAMILY.expired,
       code: "license_expired",
     });
-    await thenNoPastedLicence({ page });
+    await expectNoPastedLicence({ page });
   });
 
   /** @scenario "An invite beyond a one-seat licence is refused, and the same invite succeeds with seats" */

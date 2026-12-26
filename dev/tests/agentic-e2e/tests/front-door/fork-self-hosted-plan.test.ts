@@ -3,9 +3,9 @@ import {
   ENTERPRISE_SWEEP,
   LICENCE_FAMILY,
   givenLicenceIsInstalled,
-  thenEveryFeatureAnswers,
-  thenNoPastedLicence,
-  thenUploadIsRefused,
+  expectEnterpriseFeaturesAvailable,
+  expectNoPastedLicence,
+  expectUploadRefused,
 } from "../licence/licence-family.ts";
 import {
   generateUniqueEmail,
@@ -39,7 +39,7 @@ async function createWorkspace(page: Page) {
   await givenARegisteredAccount(page, { email });
   await whenISignInWithPassword(page, { email });
   await givenMyAccountHasAWorkspace(page);
-  await thenNoPastedLicence({ page });
+  await expectNoPastedLicence({ page });
 }
 
 /** @scenario "内网自托管的目录访问受身份和组织约束" */
@@ -53,12 +53,12 @@ test("keeps the self-hosted plan separate from directory permissions", async ({ 
   const own = await getOrgAndTeamIds(page);
   expect(own.organizationId).not.toBe(other.organizationId);
   await expectDirectoryDenied(page, other.organizationId, 403);
-  await thenEveryFeatureAnswers({ page });
+  await expectEnterpriseFeaturesAvailable({ page });
 
   for (const licenseKey of [LICENCE_FAMILY.otherKey, LICENCE_FAMILY.raisedSeats]) {
-    await thenUploadIsRefused({ page, licenseKey, code: "license_key_invalid" });
-    await thenNoPastedLicence({ page });
-    await thenEveryFeatureAnswers({ page });
+    await expectUploadRefused({ page, licenseKey, code: "license_key_invalid" });
+    await expectNoPastedLicence({ page });
+    await expectEnterpriseFeaturesAvailable({ page });
     await expectDirectoryDenied(page, other.organizationId, 403);
   }
 });
