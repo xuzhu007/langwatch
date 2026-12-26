@@ -69,7 +69,7 @@ RUN find . ! -type d ! -name package.json -delete && find . -depth -type d -empt
 FROM node:24.22.1-alpine AS node-toolchain
 ENV npm_config_package_import_method=copy UV_USE_IO_URING=0 npm_config_network_concurrency=4 npm_config_fetch_retries=5 npm_config_fetch_timeout=300000
 RUN apk --no-cache add curl python3 make gcc g++ openssl bash
-RUN npm install -g pnpm@12.6.0 && npm cache clean --force
+RUN npm install -g pnpm@12.10.1 && npm cache clean --force
 ENV pnpm_config_store_dir=/root/.local/share/pnpm/store
 
 # ── Stage 1c: production dependencies ──────────────────────────────
@@ -243,7 +243,7 @@ COPY --from=builder /app/apps/ui/dist/client/assets /assets
 FROM node:24.22.1-alpine
 ENV npm_config_package_import_method=copy UV_USE_IO_URING=0 npm_config_network_concurrency=4 npm_config_fetch_retries=5 npm_config_fetch_timeout=300000
 RUN apk --no-cache add curl openssl bash
-RUN npm install -g pnpm@12.6.0 && npm cache clean --force
+RUN npm install -g pnpm@12.10.1 && npm cache clean --force
 
 COPY --from=builder /usr/local/bin/goose /usr/local/bin/goose
 # The scenario SDK opens a voice worker's quick tunnel with a bare `cloudflared` spawn, so the
