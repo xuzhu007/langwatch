@@ -10,6 +10,7 @@ type OrganizationPageBackfillPeers = Readonly<{
     afterOrganizationId: string | null;
     limit: number;
     dryRun: boolean;
+    signal: AbortSignal;
   }) => Promise<{ lastOrganizationId: string | null; organizations: number; changed: number }>;
 }>;
 
@@ -58,6 +59,7 @@ export class OrganizationPageBackfillService {
         afterOrganizationId: cursor,
         limit: this.pageSize,
         dryRun,
+        signal,
       });
       if (page.lastOrganizationId === null) break;
       organizations += page.organizations;

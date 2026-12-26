@@ -87,7 +87,10 @@ function listing() {
 }
 
 /** The step as organization.module.ts composes it: the page walk over the listing's pages. */
-function runStep(service: OrganizationMemberListingService, { dryRun = false } = {}) {
+function runStep(
+  service: OrganizationMemberListingService,
+  { dryRun = false, signal = new AbortController().signal } = {},
+) {
   return OrganizationPageBackfillService.create({
     peers: {
       page: async (input) => {
@@ -99,7 +102,7 @@ function runStep(service: OrganizationMemberListingService, { dryRun = false } =
   }).backfill({
     after: undefined,
     dryRun,
-    signal: new AbortController().signal,
+    signal,
     onPage: async () => {},
   });
 }
@@ -163,9 +166,9 @@ describe("given organizations with active, disabled and deactivated members", ()
       });
       const page = { afterOrganizationId: null, limit: 1, dryRun: false };
 
-      await expect(
-        interrupted.service.listPage({ ...page, signal: controller.signal }),
-      ).rejects.toThrow("lease lost");
+      await expect(runStep(interrupted.service, { signal: controller.signal })).rejects.toThrow(
+        "lease lost",
+      );
       expect(interrupted.batches).toHaveLength(1);
       const retry = listing();
       expect((await retry.service.listPage(page)).listed).toBe(501);
