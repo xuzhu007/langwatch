@@ -29,10 +29,17 @@
 | #66 单条 Trace               | 保留 ClickHouse 单条读取关闭延迟物化的设置，保留上游时间范围处理                     | 打开旧 Trace，核对详情和汇总，重放旧事件时不触发新评测           |
 | #60、#61 检索与本地化        | 保留未加引号的值中包含冒号、默认七天、本地时间和 CSV 的 UTF-8 BOM，兼容上游解析器    | 按含冒号的值查询，核对导出范围和中文列                           |
 | #53、#54、#55 批量标注及导出 | 保留分批按 ID 取数、空集合跳过请求、按当前过滤条件导出                               | 空队列不拉取全量 Trace，大批量标注和过滤后导出均正确             |
+| #62 自托管套餐               | 沿用自托管组织的既有套餐和成员邀请策略，保留身份验证、组织隔离和许可证校验           | 匿名查询目录得到 401，跨组织得到 403，管理员在自己组织得到 200   |
 | #69、#70 内网部署            | 保留自建镜像、离线静态资源、HTTP 剪贴板降级、自托管 Trace 数量策略和内网代理精确授权 | 断开出网后登录、复制、邀请用户、调用内网模型，检查无意外公网依赖 |
 | 纯 HTTP 邀请用户             | 直接使用上游时间与递增序号生成临时行 ID，沿用本地无 `crypto.randomUUID` 的回归用例   | 在非安全上下文连续添加多名成员，逐行编辑且互不影响               |
 
 本次额外移植了上游 [#11084](https://github.com/langwatch/langwatch/pull/11084) 中适用于 3.37.0 的修复。采用 SAML 或 Entra ID 的部署需用测试用户验证首次登录，确认本次新会话可用，身份确认前的旧会话失效。Worker 积压时首次登录可能等待身份事件处理，观察身份迁移告警和反向代理超时。上游 [#11204](https://github.com/langwatch/langwatch/pull/11204) 仅更新租户隔离测试的样本时间，生产数据保留期沿用上游配置。
+
+## 接入方兼容性
+
+- **JavaScript 探针**。服务端支持原有 SDK 2.x 的 OTLP 上报。已在同一 3.37.0 实例上验证 TypeScript SDK 2.3.0 和 3.1.0 的上报与回读。若业务仍用 OpenTelemetry JS 2.x，可保留原 SDK。升级至 [SDK 3.x](https://github.com/langwatch/langwatch/pull/9687) 时需同步迁移到 OpenTelemetry JS 3.x，并将 `@opentelemetry/api` 约束在 `>=1.10.0 <1.11.0`。
+- **Scenario 连接器**。若接入过中间版本的 [fixtures 功能](../adr/230-scenario-fixtures-are-dropped.md)，请先备份连接器配置和测试数据。将 `run.fixtures` 迁到 `params`，显式传入对象或数组，移除对 `$ref` 自动填充的依赖。`fixtureTypes` 与 `fixturesDatasetId` 会被忽略并在下次保存时丢弃。使用这类输入的钩子需升级到支持对象参数的版本（TypeScript 3.1.0、Python 2.2.0 之后），用真实参数回归一次。仅使用 3.31.0 既有功能的实例没有这项中间版本配置。
+- **单点登录**。自托管套餐与 SSO 连接注册有独立的检查。未配置有效许可证时，注册连接会返回 `sso_license_required`。使用内部 IdP 时按实际部署配置 `SSO_TRUSTED_IDP_ORIGINS`，仅信任经过核实的源。OIDC 发现地址必须使用 HTTPS，容器需信任内部 CA。完成域名验证后等待连接进入 `VERIFIED` 再测试登录。若回调时配置仍在更新，身份服务会拒绝这次登录，待配置稳定后重新发起。启用前保留应急管理员入口，检查回调、自动跳转和用户入组。测试环境使用的公钥和许可证不得进入生产环境。
 
 ## DBA 执行 PostgreSQL 工单
 
@@ -52,7 +59,29 @@ PGOPTIONS='-c search_path=mydb -c default_transaction_read_only=on' \
 
 ## 打包和内网配置
 
-在仓库根目录、目标架构的联网构建机执行。三个应用镜像中主镜像供 app、workers 和一次性任务共用。也可以从同一次 `Upgrade rehearsal` 的三个 `*-self-hosted-3.37.0` 制品分别取出压缩包，在各自目录核对 `SOURCE_COMMIT` 与 `sha256sum -c SHA256SUMS` 后装载。
+三个应用镜像中主镜像供 app、workers 和一次性任务共用。选用已演练的镜像，或在目标架构的构建机从源码打包。
+
+### 导入已验证的镜像
+
+从同一次成功的 `Upgrade rehearsal` 下载三个 `*-self-hosted-3.37.0` 制品（Linux amd64，保留 7 天）。可在联网机运行以下命令，也可分别解压到以制品名命名的三个子目录。核对 PR 提交与构建运行页显示的完整提交号，保留来源和校验文件，整目录带入内网。
+
+```bash
+set -euo pipefail
+gh run download "${RUN_ID:?}" -R xuzhu007/langwatch -p '*-self-hosted-3.37.0' -D fork-images
+```
+
+在内网主机的仓库根目录或 DBA 交付包根目录执行。将 `EXPECTED_COMMIT` 设为已核准的 40 位构建提交号。第一条命令只核对三个归档及来源，第二条命令再次核验后导入并检查标签。导入可能覆盖同名标签，上线前保留原镜像和配置。导入脚本不会启动服务或执行迁移。
+
+```bash
+set -euo pipefail
+loader=dev/scripts/upgrade-rehearsal/load-fork-images.sh
+bash "$loader" --verify-only fork-images "${EXPECTED_COMMIT:?}"
+bash "$loader" fork-images "$EXPECTED_COMMIT"
+```
+
+### 从源码打包
+
+在目标架构的联网构建机上，检出核准的提交，用干净的工作目录在仓库根目录执行。
 
 ```bash
 set -euo pipefail
@@ -84,7 +113,8 @@ DISABLE_USAGE_STATS=true
 BLOCK_LOCAL_HTTP_CALLS=true
 ```
 
-- NLP 在 `ENVIRONMENT=production` 等部署环境强制开启出站限制。向 app、workers 和 NLP 注入同一非空 `LANGWATCH_NLP_INTERNAL_SECRET`。通过 `ALLOWED_PROXY_HOSTS` 精确列出获准模型主机。NLP 支持 `主机:端口`，其他组件按各自规则匹配。Compose 的 LangEvals 单独使用 `LANGEVALS_ALLOWED_PROXY_HOSTS`，仅填逗号分隔的主机名。Helm 对应 `langevals.security.allowedProxyHosts`。元数据地址始终禁止。启用私有模型端点时按上游配置分发验证公钥，NLP 容器不应持有签名私钥。
+- NLP 在 `ENVIRONMENT=production` 等部署环境强制开启出站限制。向 app、workers 和 NLP 注入同一非空 `LANGWATCH_NLP_INTERNAL_SECRET`。启用私有模型端点时按上游配置分发验证公钥，NLP 容器不应持有签名私钥。
+- app 和 workers 的 `ALLOWED_PROXY_HOSTS` 按主机名匹配，填逗号分隔的主机名，省略协议、端口和路径。NLP 还能按 `主机:端口` 授权，代码节点可访问 `LANGWATCH_ENDPOINT` 指定的服务地址。需要限制 NLP 的模型端口时，在生产覆盖文件中单独覆盖 `langwatch_nlp.environment.ALLOWED_PROXY_HOSTS`，删除同一主机的宽泛授权。Compose 的 LangEvals 单独使用 `LANGEVALS_ALLOWED_PROXY_HOSTS`，仅填逗号分隔的主机名。Helm 对应 `langevals.security.allowedProxyHosts`。元数据地址始终禁止。
 - 使用 LangWatchQL、SQL 工作台和依赖它们的仪表板或即时评测时，需 [ClickHouse 26.8+](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse) 及匹配的受限身份、视图和授权。外接 ClickHouse 时，确认每个节点的 `custom_settings_prefixes` 包含 `custom_`。按[上游权限说明](../../../docs/self-hosting/deployment/docker-compose.mdx)由 DBA 审核创建用户、角色、命名集合以及 PostgreSQL 角色的权限。切换前用实际只读身份验证查询和项目隔离。若未使用这些功能且业务库 DDL 由 DBA 管理，给一次性任务和 workers 设置 `SKIP_LWQL_PROVISION=true`。仓库默认 ClickHouse 0.4.0 内置 25.10.2.65，验证范围为常规自托管功能。
 
 ## 分阶段切换和回退
