@@ -55,7 +55,20 @@ PGOPTIONS='-c search_path=mydb -c default_transaction_read_only=on' \
 
 脚本检查 473 条已完成且未回滚的迁移、3.31 的两项校验和及未完成记录，在同一事务执行原始 SQL、核验并登记全部 57 项迁移的 SHA-256。失败会回滚。连接中断时先查验收结果，成功后重复执行会被基线检查拒绝。验收首行确认库名和 schema，随后 189 行 `ok` 必须全为 `t`。业务角色需继承新对象相应读写权限。
 
-复用原有 `<业务 schema>_upgrade_ledger` 及其权限。这一版没有修改账本 DDL。应用仍会对账本发出建表、补列等幂等语句，保留原有账本属主或等效权限。若安全策略连账本 DDL 语句也禁止，先由 DBA 在还原库确认启动策略。业务 schema 的 57 项由上述工单一次完成，保留账本让升级任务推进其他步骤。
+### 区分升级身份和运行身份
+
+用两个身份分别运行[只读权限清单](dba-3.37.0/privileges.sql)，将 `mydb` 换成业务 schema。
+
+```bash
+dba=dev/docs/runbooks/dba-3.37.0
+PGOPTIONS='-c search_path=mydb -c default_transaction_read_only=on' \
+  psql -X -v ON_ERROR_STOP=1 -f "$dba/privileges.sql"
+```
+
+预期列出 29 行，覆盖 22 张新增表、`_prisma_migrations` 和 6 张账本表。核对库名、身份、schema 和 `present`。按角色审核各操作列，无需将每列都授权。缺表时先核对 schema 并查验迁移结果。
+
+- **一次性升级身份**。复用 `<业务 schema>_upgrade_ledger`。账本结构与 3.31.0 相同，但 `pnpm task upgrade` 仍对账本执行幂等建表和补列。使用原账本属主或等效身份，检查账本 schema 的 `schema_create`、已有表的 `owner_rights` 及读写权限。若只有 DBA 可以执行 DDL，由 DBA 使用此身份运行一次性任务。业务 schema 的 57 项变更由前述工单完成。
+- **日常运行身份**。业务库和账本均已升级到本镜像要求的版本、所有 ClickHouse 路由已就绪、关闭自动 LWQL 配置的还原库实测中，API 和 worker 仅用业务和账本的访问及读写权限即可启动、上报和回读 Trace，未授予两套 schema 的 CREATE 或属主权限，`_prisma_migrations` 只读。保留原有对象和序列的必要权限，确认 DBA 新建的表已向运行身份授权。首次安装、账本不完整、路由落后或需要补迁移时，先执行一次性升级任务并确认完成。
 
 ## 打包和内网配置
 
@@ -117,6 +130,12 @@ BLOCK_LOCAL_HTTP_CALLS=true
 - **内网模型**。给 app、workers 和 NLP 的 `ALLOWED_PROXY_HOSTS` 都填入模型地址中的主机名，多个主机用逗号分隔。例如，模型地址为 `https://models.example.internal:8443/v1` 时填写 `models.example.internal`，省略协议、端口和路径。只写 `主机:端口` 可能导致保存供应商成功，随后由 NLP 发起的模型调用被拒绝。用「测试连接」确认模型网关实际返回成功。使用专用域名，在防火墙或网络策略层限制目标端口，保留 `BLOCK_LOCAL_HTTP_CALLS=true`。
 - **工作流和评测**。NLP 的 HTTP 和代码节点还支持按 `主机:端口` 放行，代码节点可访问 `LANGWATCH_ENDPOINT`。同一主机的无端口授权适用于所有端口。Compose 的 LangEvals 单独使用 `LANGEVALS_ALLOWED_PROXY_HOSTS`，只填逗号分隔的主机名。Helm 对应 `langevals.security.allowedProxyHosts`。元数据地址始终禁止。
 - 使用 LangWatchQL、SQL 工作台和依赖它们的仪表板或即时评测时，需 [ClickHouse 26.8+](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse) 及匹配的受限身份、视图和授权。外接 ClickHouse 时，确认每个节点的 `custom_settings_prefixes` 包含 `custom_`。按[上游权限说明](../../../docs/self-hosting/deployment/docker-compose.mdx)由 DBA 审核创建用户、角色、命名集合以及 PostgreSQL 角色的权限。切换前用实际只读身份验证查询和项目隔离。若未使用这些功能且业务库 DDL 由 DBA 管理，给一次性任务和 workers 设置 `SKIP_LWQL_PROVISION=true`。仓库默认 ClickHouse 0.4.0 内置 25.10.2.65，验证范围为常规自托管功能。
+
+### 密钥和删除操作的上线检查
+
+- ClickHouse 受限身份使用上游的 `password_sha256_hex` 格式。显式配置 `LWQL_CLICKHOUSE_PASSWORD` 时，使用密钥管理系统生成的独立高熵随机值。限制对配置文件、渲染产物和数据库账号定义的读取，禁止使用个人密码。自动派生模式要保留原密钥，确保升级任务、API 和 worker 一致。
+- API Key 验证缓存使用完整 token 的 SHA-256 摘要匹配请求。限制对 Redis、PostgreSQL 和备份的访问。在还原库验证有效密钥能上报、改错任意字符被拒绝、撤销后再次调用被拒绝。不要将令牌或缓存内容粘贴到工单。
+- **永久删除**。3.37.0 在队列仍有迟到写入时，删除请求结束后可能又写入数据。此风险涉及永久删除及个人数据擦除。排空相关写入、延迟重试和离线采集缓冲后再操作，按租户核验各存储中是否仍有内容。对有强制擦除要求的环境，先验证迟到写入及重试场景，再开放该功能。上游后续修复 [#11132](https://github.com/langwatch/langwatch/pull/11132) 和 [#11212](https://github.com/langwatch/langwatch/pull/11212) 涉及多个模块的事件处理，未包含在本次正式版同步中。
 
 ## 分阶段切换和回退
 
