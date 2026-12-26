@@ -16,12 +16,6 @@ const flooredRead = LangWatchQLFlooredReadService.create();
 /** ClickHouse's MEMORY_LIMIT_EXCEEDED: the run hit the cap, so it is not a measurement. */
 export const MEMORY_LIMIT_EXCEEDED = 241;
 
-/**
- * Made once per file run: system.query_log persists in a reused container and runCount restarts,
- * so a comment without it could match an earlier invocation's entry.
- */
-const INVOCATION = randomUUID().replaceAll("-", "");
-
 type StockQuery = { label: string; sql: string };
 
 function fixture(name: string): readonly StockQuery[] {
@@ -157,12 +151,17 @@ export function createMeasurer({
   harness: () => LangWatchQLClickHouseHarness;
   executor: () => ClickHouseLangWatchQLExecutorRepository;
 }) {
+  /**
+   * One per measurer: each counts its runs from 1, and system.query_log outlives a file run in a
+   * reused container, so a shared token would let a lookup find another measurer's or run's entry.
+   */
+  const measurerToken = randomUUID().replaceAll("-", "");
   let runCount = 0;
   const measurements = new Map<string, Promise<Run[]>>();
 
   /**
    * One run through the floored read and the shipped executor, as the service sends it. Each run
-   * names its own project, carrying this invocation's token, so its entry is found exactly.
+   * names its own project, carrying this measurer's token, so its entry is found exactly.
    */
   async function runOnce({
     form,
@@ -174,7 +173,7 @@ export function createMeasurer({
     sql: string;
   }): Promise<Run> {
     runCount += 1;
-    const projectIds = [`${tenant.tenantId}-${INVOCATION}-run-${runCount}`];
+    const projectIds = [`${tenant.tenantId}-${measurerToken}-run-${runCount}`];
     let refusal: string | undefined;
     try {
       await flooredRead.execute({
