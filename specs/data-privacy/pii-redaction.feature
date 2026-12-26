@@ -82,6 +82,50 @@ Feature: Redacting personal data from traces
     Then the stored input has the card number redacted
     And the order id is left intact
 
+  # A text over 250,000 characters is read in slices that overlap, so a long list of numbers
+  # never holds the server for the whole text. Strict runs this pass first as well, whatever
+  # the analysis service takes.
+  @unit
+  Scenario: A long text is redacted as a short one is
+    Given the resolved PII level for "web-app" is essential or custom
+    When a trace is ingested whose input is longer than 250,000 characters, as plain text or JSON
+    Then the personal data at its start, in its middle and at its end is redacted
+    And the marker count is the number of values
+
+  @unit
+  Scenario: A value on the cut between two slices of a long text is redacted whole
+    Given a long text with an identifier that starts before a cut and ends after it
+    When the text is redacted
+    Then the identifier has one marker, wherever in it the cut falls
+    And a word before the cut that says what a number is still counts
+
+  @unit
+  Scenario: An exception keeps its values in every slice of a long text
+    Given an exception for one email address
+    When a long text holding that address and others is redacted
+    Then the excepted address stays in every slice and the others are redacted
+
+  @unit
+  Scenario: A long text gives other work a turn between its slices
+    Given a server that redacts a text longer than 250,000 characters
+    When other work is waiting
+    Then the other work runs before the whole text is redacted
+    And the result is the same as without a pause
+
+  @unit
+  Scenario: A long Strict text gets the native pass before the analysis service
+    Given the resolved PII level for "web-app" is strict
+    When a trace is ingested whose input is longer than 250,000 characters
+    Then the analysis service receives the text with its pattern-based identifiers masked
+    And they stay masked in the stored input when the service is unavailable
+
+  @unit
+  Scenario: Long log bodies and metric attributes are masked before analysis
+    Given the resolved PII level for "web-app" is strict
+    When a log body and a metric resource attribute each end in an email address after 250,000 characters
+    Then the analysis service receives a marker in place of each address
+    And each stored value keeps that marker when the analysis service finds nothing else
+
   # The Brazilian CPF (individual taxpayer registry) is a native essential
   # identifier, validated by its two check digits so a random eleven-digit number
   # is not mistaken for one. Because the strict level runs the native floor too,
@@ -92,6 +136,33 @@ Feature: Redacting personal data from traces
     When a trace is ingested whose input contains a valid CPF and an eleven-digit number with bad check digits
     Then the stored input has the CPF redacted
     And the invalid number is left intact
+
+  # An Indian Aadhaar number is twelve digits, the first 2 to 9, the last a Verhoeff
+  # check digit. Printed in 4-4-4 groups it is redacted on the check digit alone; a
+  # bare twelve-digit run, or any number near the word "Aadhaar", needs that word.
+  @unit
+  Scenario: An Aadhaar number in its printed groups is redacted on its check digit alone
+    Given the resolved PII level for "web-app" is essential
+    When a trace is ingested whose input holds "2345 6789 0124" with no context word
+    Then the stored input has the number redacted as an Aadhaar number
+
+  @unit
+  Scenario: A grouped twelve-digit number that fails the Aadhaar check digit is left intact
+    Given the resolved PII level for "web-app" is essential
+    When a trace is ingested whose input holds "2345 6789 0125" with no context word
+    Then the stored input still contains the number
+
+  @unit
+  Scenario: A CPF made of one repeated digit is left intact
+    Given the resolved PII level for "web-app" is essential
+    When a trace is ingested whose input holds "111.111.111-11"
+    Then the stored input still contains the number
+
+  @unit
+  Scenario: Strict redacts an Aadhaar number and a CPF with typed markers before the model runs
+    Given the resolved PII level for "web-app" is strict
+    When a trace is ingested whose input holds a valid Aadhaar number, a valid CPF, a card number and a medical licence number
+    Then the native floor writes [IN_AADHAAR], [BR_CPF], [CREDIT_CARD] and [MEDICAL_LICENSE] in their places
 
   # The custom level redacts exactly the identifiers a team selects. The
   # pattern-based selections run natively; selections that need the analysis
@@ -729,7 +800,7 @@ Feature: Redacting personal data from traces
   # Bindings: packages/redaction/src/__tests__/essentialPii.emailScan.unit.test.ts
   @unit
   Scenario: A large value beside an address marker does not hold up the worker
-    When a trace is ingested whose input is the largest value redaction scans,
+    When a trace is ingested whose input is a value of 250,000 characters,
       one long run of letters and digits with an "@" beside it
     Then redaction of that value finishes within a second
 

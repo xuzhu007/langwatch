@@ -15,8 +15,8 @@ import type {
 } from "@langwatch/otlp/trace-request";
 import {
   isHeldOutIdentifierAttribute,
-  redactAttributeNative,
-  redactStringNative,
+  redactAttributeInTurns,
+  redactStringInTurns,
   reservesModelOrToolName,
 } from "@langwatch/redaction/pii";
 import type { PIIRedactionLevel } from "@langwatch/trace-contract";
@@ -79,18 +79,18 @@ export class OtlpSpanPiiRedactionService {
     this.records = OtlpRecordPiiRedactionService.create({ deps: merged, policy: this.policy });
   }
 
-  private redactKeyValuesNative(
+  private async redactKeyValuesNative(
     attributes: OtlpKeyValue[],
     policy: ResolvedDataPrivacy,
     compiled: {
       secrets: readonly RegExp[] | undefined;
       piiExceptions: readonly RegExp[] | undefined;
     },
-  ): void {
+  ): Promise<void> {
     for (const attr of attributes) {
       const value = attr.value.stringValue;
       if (typeof value === "string" && value.length > 0) {
-        const { text } = redactAttributeNative({
+        const { text } = await redactAttributeInTurns({
           key: attr.key,
           value,
           policy,
@@ -109,18 +109,18 @@ export class OtlpSpanPiiRedactionService {
    * and resource attribute of a span. Runs the secrets scrubber (when enabled) and
    * essential-PII recognizers (when the effective level is essential).
    */
-  private applyNativeSpanPass(
+  private async applyNativeSpanPass(
     span: OtlpSpan,
     resource: OtlpResource | null,
     policy: ResolvedDataPrivacy,
-  ): void {
+  ): Promise<void> {
     if (!this.policy.nativePassActive(policy)) {
       return;
     }
 
     const compiled = this.policy.compileNativePatterns(policy);
     for (const attrs of this.collectAllAttributeSets(span)) {
-      this.redactKeyValuesNative(attrs, policy, compiled);
+      await this.redactKeyValuesNative(attrs, policy, compiled);
     }
 
     if (
@@ -128,7 +128,7 @@ export class OtlpSpanPiiRedactionService {
       typeof span.status.message === "string" &&
       span.status.message.length > 0
     ) {
-      const { text } = redactStringNative({
+      const { text } = await redactStringInTurns({
         text: span.status.message,
         policy,
         compiledSecretPatterns: compiled.secrets,
@@ -140,7 +140,7 @@ export class OtlpSpanPiiRedactionService {
     }
 
     if (resource?.attributes) {
-      this.redactKeyValuesNative(resource.attributes, policy, compiled);
+      await this.redactKeyValuesNative(resource.attributes, policy, compiled);
     }
   }
 
@@ -173,7 +173,7 @@ export class OtlpSpanPiiRedactionService {
       return;
     }
 
-    this.applyNativeSpanPass(span, resource, native.policy);
+    await this.applyNativeSpanPass(span, resource, native.policy);
     const lambda = this.policy.deriveLambdaAfterNative(native.policy);
     if (lambda) {
       try {

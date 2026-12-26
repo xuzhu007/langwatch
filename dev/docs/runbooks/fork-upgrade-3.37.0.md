@@ -35,6 +35,8 @@
 
 本次额外移植了上游 [#11084](https://github.com/langwatch/langwatch/pull/11084) 中适用于 3.37.0 的修复。采用 SAML 或 Entra ID 的部署需用测试用户验证首次登录，确认本次新会话可用，身份确认前的旧会话失效。Worker 积压时首次登录可能等待身份事件处理，观察身份迁移告警和反向代理超时。上游 [#11204](https://github.com/langwatch/langwatch/pull/11204) 仅更新租户隔离测试的样本时间，生产数据保留期沿用上游配置。
 
+上游 3.37.0 对超过 250,000 个字符的单个文本值会跳过本地个人信息扫描。本分支移植了 [#11239](https://github.com/langwatch/langwatch/pull/11239) 和 [#11262](https://github.com/langwatch/langwatch/pull/11262) 等修复，分段扫描长文本，处理跨段标识符和 JSON 转义。保留 3.37 的隐私级别、识别类型和模型调用条件。修复只影响新处理的数据，历史记录和备份中的明文不会自动清除。若曾采集长文本，按组织的隐私要求另行核查。
+
 ## 接入方兼容性
 
 - **JavaScript 探针**。服务端支持原有 SDK 2.x 的 OTLP 上报。已在同一 3.37.0 实例上验证 TypeScript SDK 2.3.0 和 3.1.0 的上报与回读。若业务仍用 OpenTelemetry JS 2.x，可保留原 SDK。升级至 [SDK 3.x](https://github.com/langwatch/langwatch/pull/9687) 时需同步迁移到 OpenTelemetry JS 3.x，并将 `@opentelemetry/api` 约束在 `>=1.10.0 <1.11.0`。
@@ -248,6 +250,8 @@ PGOPTIONS='-c search_path=mydb' psql -X -v ON_ERROR_STOP=1 -f "$dba/roster-overr
 ### 上线前验收
 
 断开浏览器公网访问，打开 HTTP Agent 的请求体和工作流的 Python 编辑器，确认能编辑、保存和执行。Monaco 按需从同源 `/assets/monaco-<版本>/vs/` 加载脚本、样式和 Worker。反向代理须原样转发这些子目录，避免将静态资源重写成登录页。代码自动补全另需配置可访问的模型。
+
+在测试项目启用 Essential 脱敏，确认没有针对测试邮箱的例外规则。在超过 250,000 个字符的合成输入首尾各放一个以 `@example.org` 结尾的完整邮箱，分别用纯文本和 JSON 上报。回读 Trace 时检查两处均为 `[EMAIL_ADDRESS]`、没有原邮箱、JSON 仍能解析。记录大报文下的采集延迟和队列长度，确认代理的请求大小限制允许测试报文通过。
 
 检查旧 API Key 上报、新旧 Trace 回读、附件、内网模型调用、HTTP 登录和复制、搜索与 CSV、批量标注、模型 Max Tokens 读写后再放开流量。
 
