@@ -41,7 +41,24 @@
 - **Scenario 连接器**。若接入过中间版本的 [fixtures 功能](../adr/230-scenario-fixtures-are-dropped.md)，请先备份连接器配置和测试数据。将 `run.fixtures` 迁到 `params`，显式传入对象或数组，移除对 `$ref` 自动填充的依赖。`fixtureTypes` 与 `fixturesDatasetId` 会被忽略并在下次保存时丢弃。使用这类输入的钩子需升级到支持对象参数的版本（TypeScript 3.1.0、Python 2.2.0 之后），用真实参数回归一次。仅使用 3.31.0 既有功能的实例没有这项中间版本配置。
 - **单点登录**。自托管套餐与 SSO 连接注册有独立的检查。未配置有效许可证时，注册连接会返回 `sso_license_required`。使用内部 IdP 时按实际部署配置 `SSO_TRUSTED_IDP_ORIGINS`，仅信任经过核实的源。OIDC 发现地址必须使用 HTTPS，容器需信任内部 CA。完成域名验证后等待连接进入 `VERIFIED` 再测试登录。若回调时配置仍在更新，身份服务会拒绝这次登录，待配置稳定后重新发起。启用前保留应急管理员入口，检查回调、自动跳转和用户入组。测试环境使用的公钥和许可证不得进入生产环境。
 
+### 内网服务间调用
+
+- **网关和 Langy**。按 [ADR 224](../adr/224-internal-routes-answer-only-the-private-network.md)，`/api/internal` 及子路径默认要求内网地址直连。携带 `X-Forwarded-For`、`Forwarded`、`X-Real-IP` 等代理头会返回 403。把网关和 Langy 的回调指向 app 的内部服务地址，外部入口继续封闭这些路径。自定义 Pod 网段按需配置 `INTERNAL_ROUTES_EXTRA_NETWORKS`，它只扩充来源地址范围，代理头检查仍生效。
+- **工作流回调**。NLP 容器的 `LANGWATCH_ENDPOINT` 必须指向实际可达的 app 根地址（仓库 Compose 为 `http://app:5560`），检查是否有旧的 `NLPGO_ENGINE_LANGWATCH_BASE_URL` 覆盖它。`BASE_HOST` 或 `NEXTAUTH_URL` 不能代替此项。验收时既要看 HTTP Agent 返回值，也要看精确匹配评测结果。地址缺失时，前者仍能成功，后者报 `LangWatchBaseURL is required`。
+- **PII 评测和网关护栏**。按 [ADR 213](../adr/213-the-pii-evaluator-runs-on-the-pii-redaction-model.md)，`presidio/pii_detection` 改用专用模型，不再回退到 LangEvals。企业套餐检查和模型部署是两项前提。若在使用，先为 app、workers 配置可信的内网 `PII_REDACTION_MODEL_ENDPOINT`，用合成数据验证识别、拦截和模型不可达时的策略。不要依赖流式分块护栏阻断敏感信息。Helm 可启用 `piiRedactionModel.enabled` 并单独镜像 `langwatch/pii-redaction-model`，每副本默认申请 7 GiB 内存。本次三个主镜像不含该可选模型。Trace 的 Strict 脱敏另有路由，需单独验证。
+
 ## DBA 执行 PostgreSQL 工单
+
+升级前，在可读取完整业务表的身份下运行[只读盘点](dba-3.37.0/preflight.sql)。返回 13 项汇总，不输出令牌值。大表计数有读取成本，建议先在还原库测量。
+
+```bash
+PGOPTIONS='-c search_path=mydb -c default_transaction_read_only=on' \
+  psql -X -v ON_ERROR_STOP=1 -f dev/docs/runbooks/dba-3.37.0/preflight.sql
+```
+
+- `prisma_completed` 的 3.31 基线为 473，`prisma_unfinished` 应为 0。两项 `oauth_*` 按表统计将被清理的行数，同一账号可能出现在两表中。
+- `pii_*` 覆盖未归档评测器、已启用监控及未归档网关护栏。另排查直接 API 调用、工作流和外部配置。若有依赖且专用模型未就绪，先解决再切换。
+- `index_source_*` 是本次在既有表建索引涉及的表大小，单位为字节。若 `live_stripe_plan_duplicates` 非零，新建部分唯一索引会排除较旧的重复订阅，需核查数据。盘点不执行修复。
 
 [下载增量 SQL](dba-3.37.0/postgresql-3.31.0-to-3.37.0.sql) 和[只读验收 SQL](dba-3.37.0/verify.sql)。确认部署对应的数据库和业务 schema。示例使用仓库默认的 `mydb`，连接采用 DBA 的 psql 配置。停写后以对象所有者或等效迁移角色在一个会话执行完整增量文件，该角色还需能建临时表。
 
@@ -94,7 +111,7 @@ bash "$loader" fork-images "$EXPECTED_COMMIT"
 
 ### 从源码打包
 
-在目标架构的联网构建机上，检出核准的提交，用干净的工作目录在仓库根目录执行。
+在目标架构的联网构建机上启用 Docker BuildKit，检出核准的提交，用干净的工作目录在仓库根目录执行。LangEvals 仅在构建时挂载 `uv`。Compose 和 Helm 的默认启动方式不变。若自行覆盖了启动命令并调用 `uv run`，请改用镜像内已加入 `PATH` 的 `python`（`/usr/src/app/.venv/bin/python`）。
 
 ```bash
 set -euo pipefail
