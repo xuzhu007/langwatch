@@ -35,6 +35,8 @@ const own = { "organization.id": ACME.id, "tenant.id": "project_acme" };
 
 /** Two organizations, no organization, page paths, shared traces and odd tenant ids. */
 function storedSpans(at: Instant): StoredSpan[] {
+  // Keep all names in one 60s step. Across a boundary bottomk(1) can pick a missing name's zero.
+  const sampleStartMs = Math.floor(at.epochMilliseconds / 60_000) * 60_000 - 30_000;
   let next = 0;
   const span = (over: Partial<StoredSpan>): StoredSpan => {
     next += 1;
@@ -43,7 +45,7 @@ function storedSpans(at: Instant): StoredSpan[] {
       spanId: (0xb7ad6b71_0000n + BigInt(next)).toString(16).padEnd(16, "0"),
       name: "POST /api/collector",
       service: "langwatch-app",
-      startMs: at.epochMilliseconds - 90_000 + next * 137,
+      startMs: sampleStartMs + next * 137,
       durationMs: next % 2 === 0 ? 7 : 30,
       ...over,
     };
