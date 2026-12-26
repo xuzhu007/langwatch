@@ -1,10 +1,13 @@
 import { requireDeploymentMode } from "../deployment-mode.ts";
 import {
   generateUniqueEmail,
+  getOrgAndTeamIds,
   givenIAmOnTheMembersPage,
+  thenISeeSentInviteFor,
   thenISeeSuccessToast,
   whenIClickAddMembers,
   whenIClickCreateInvites,
+  whenICloseInviteLinkDialog,
   whenIFillEmailWith,
 } from "../members/steps";
 import { expect, test } from "../test.ts";
@@ -35,9 +38,12 @@ test.describe("Licence journeys on sh-licensed", () => {
   /** @scenario "An administrator pastes a valid licence key on the licence page" */
   test("an administrator pastes a valid licence key", async ({ page }) => {
     await page.goto("/settings/license");
+    await page.getByTestId("license-replace").click();
     await page.getByText("License key", { exact: true }).click();
     await page.getByTestId("license-key-input").fill(LICENCE_FAMILY.enterprise);
-    await page.getByTestId("license-activate").click();
+    await page.getByTestId("license-replace-submit").click();
+    // Only a stored key can be removed. The instance licence already showed "Valid".
+    await expect(page.getByTestId("license-remove")).toBeVisible();
     await expect(page.getByText("Valid", { exact: true })).toBeVisible();
     await expect(page.getByTestId("license-plan")).toContainText("Enterprise");
   });
@@ -97,11 +103,28 @@ test.describe("Licence journeys on sh-licensed", () => {
     await givenIAmOnTheMembersPage(page);
     await whenIClickAddMembers(page);
     await whenIFillEmailWith(page, email);
-    const refused = page.waitForResponse((response) => response.url().includes("createInvites"));
     await whenIClickCreateInvites(page);
-    const status = (await refused).status();
-    expect(status).toBeGreaterThanOrEqual(400);
-    expect(status).toBeLessThan(500);
+    await expect(
+      page.getByRole("heading", { name: "No seats left on your license" }),
+    ).toBeVisible();
+
+    // The drawer refuses locally. Check the server guard independently of the UI.
+    const { organizationId, teamId } = await getOrgAndTeamIds(page);
+    const refused = await page.request.post("/api/trpc/invite.createInvites", {
+      data: {
+        organizationId,
+        invites: [{ email, role: "MEMBER", teams: [{ teamId, role: "MEMBER" }] }],
+      },
+    });
+    expect(refused.status()).toBe(403);
+    expect(await refused.text()).toContain("member_seat_limit_reached");
+    const input = encodeURIComponent(JSON.stringify({ organizationId }));
+    const pending = await page.request.get(
+      `/api/trpc/invite.getOrganizationPendingInvites?input=${input}`,
+    );
+    expect(pending.status()).toBe(200);
+    const invites = (await pending.json()).result.data;
+    expect(invites).not.toContainEqual(expect.objectContaining({ email }));
 
     await givenLicenceIsInstalled({ page, licenseKey: LICENCE_FAMILY.enterprise });
     await givenIAmOnTheMembersPage(page);
@@ -109,5 +132,7 @@ test.describe("Licence journeys on sh-licensed", () => {
     await whenIFillEmailWith(page, email);
     await whenIClickCreateInvites(page);
     await thenISeeSuccessToast(page, "Invite created successfully");
+    await whenICloseInviteLinkDialog(page);
+    await thenISeeSentInviteFor(page, email);
   });
 });

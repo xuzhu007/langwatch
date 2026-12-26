@@ -245,7 +245,10 @@ describe.skipIf(!stores)("given SCIM provisioning on a licensed organization", (
       data: { name: "Ada", email: `ada-seats-${ns}@example.com` },
     });
     adminUserId = admin.id;
-    api = await bootLiveApi({ environment: { LANGWATCH_LICENSE_PUBLIC_KEY: keys.publicKey } });
+    // The hosted plan uses the seat counts on the organization's signed licence.
+    api = await bootLiveApi({
+      environment: { IS_SAAS: "true", LANGWATCH_LICENSE_PUBLIC_KEY: keys.publicKey },
+    });
   }, 240_000);
 
   afterAll(async () => {

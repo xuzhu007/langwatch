@@ -9,6 +9,7 @@ import {
   WRONG_PRIVATE_KEY,
 } from "@langwatch/enterprise-licensing-process/testing";
 
+import { effectiveDeploymentMode } from "../deployment-mode.ts";
 import { E2E_ENTERPRISE_LICENSE_KEY } from "../license.fixture";
 import { getOrgAndTeamIds } from "../members/steps";
 import { expect, type Page } from "../test.ts";
@@ -132,7 +133,18 @@ export async function thenNoPastedLicence({ page }: { page: Page }) {
   const response = await page.request.get(
     "/api/trpc/license.getStatus?input=" + encodeURIComponent(JSON.stringify({ organizationId })),
   );
+  expect(response.status()).toBe(200);
   const body = await response.json();
+  // Removing the organization's key reveals the configured instance licence.
+  if (effectiveDeploymentMode() === "sh-licensed") {
+    expect(body?.result?.data).toMatchObject({
+      hasLicense: true,
+      valid: true,
+      source: "environment",
+      plan: "ENTERPRISE",
+    });
+    return;
+  }
   expect(body?.result?.data?.hasLicense, JSON.stringify(body)).toBe(false);
 }
 
