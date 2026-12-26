@@ -36,7 +36,12 @@ export const TimeHoverCard: React.FC<TimeHoverCardProps> = ({
       positioning={{ placement }}
       onOpenChange={({ open: nextOpen }) => setOpen(nextOpen)}
     >
-      <HoverCard.Trigger asChild>{children}</HoverCard.Trigger>
+      {/* TimeValue renders different elements and does not forward trigger events or refs. */}
+      <HoverCard.Trigger asChild>
+        <Box display="inline-flex" minWidth={0}>
+          {children}
+        </Box>
+      </HoverCard.Trigger>
       <Portal>
         <HoverCard.Positioner>
           <HoverCard.Content
