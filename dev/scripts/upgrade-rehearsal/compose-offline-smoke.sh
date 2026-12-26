@@ -224,7 +224,9 @@ jq -e '(.status == "processed") and (.passed == true)' "$scratch/evaluation.json
 jq -e 'map(.passed) == [true, false]' "$scratch/langevals.json" >/dev/null
 
 # The evaluator runs through NLP -> app -> LangEvals using the seeded project's key.
-jq --arg key "$smoke_key" --arg trace "$trace_id" \
+# The workflow exports its own spans. Keep the two-span OTLP fixture separate.
+workflow_trace_id=$(openssl rand -hex 16)
+jq --arg key "$smoke_key" --arg trace "$workflow_trace_id" \
   '.payload.workflow.api_key = $key | .payload.trace_id = $trace' >"$scratch/nlp.json" <<'JSON'
 {"type":"execute_flow","payload":{"origin":"workflow","inputs":[{}],"workflow":{
   "workflow_id":"fixture","spec_version":"1.3","name":"Offline workflow","icon":"","description":"","version":"1","template_adapter":"default","state":{},
@@ -251,7 +253,8 @@ nlp_secret=$(sed -n 's/^LANGWATCH_NLP_INTERNAL_SECRET=//p' "$SMOKE_ENV")
   -H 'X-LangWatch-Origin: workflow' -H "X-LangWatch-NLP-Secret: $nlp_secret" \
   --data-binary @- http://langwatch_nlp:5561/go/studio/execute_sync \
   <"$scratch/nlp.json" >"$scratch/nlp-response.json"
-jq -e '.status == "success" and .result.answer == "LANGWATCH" and .result.passed == true' \
+jq -e --arg trace "$workflow_trace_id" \
+  '.trace_id == $trace and .status == "success" and .result.answer == "LANGWATCH" and .result.passed == true' \
   "$scratch/nlp-response.json" >/dev/null
 
 "${compose[@]}" exec -T app node --input-type=module - \
@@ -294,6 +297,10 @@ JS
   >"$scratch/clickhouse.tsv"
 latest_migration=$(find packages/clickhouse-migrations/migrations -name '*.sql' -printf '%f\n' | sort | tail -1)
 latest_version=$((10#${latest_migration%%_*}))
-awk -v version="$latest_version" '$2 == version && $3 == 2 {ok=1} END {exit !ok}' "$scratch/clickhouse.tsv"
+if ! awk -v version="$latest_version" '$2 == version && $3 == 2 {ok=1} END {exit !ok}' "$scratch/clickhouse.tsv"; then
+  echo "Expected Goose $latest_version and exactly two spans for the OTLP fixture, got:" >&2
+  cat "$scratch/clickhouse.tsv" >&2
+  exit 1
+fi
 
 echo 'PASS: isolated Compose, API and worker ready, offline editor assets, trace ingestion/readback, evaluation, NLP code workflow and evaluator callback, private model access and isolation, model catalogs, tokenizer caches, ClickHouse migrations, and egress blocked.'
