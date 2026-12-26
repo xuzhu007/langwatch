@@ -169,3 +169,51 @@ jobs:
             !${{ runner.temp }}/offline-compose/isolated.yml
           if-no-files-found: warn
           retention-days: 14
+
+      # Keep the original image for seven days. Some download clients reject files over 1 GB.
+      - name: Split the verified LangEvals image for smaller downloads
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/fork-images/langevals-self-hosted-3.37.0"
+          archive=langevals-3.37.0.tar.gz
+          split --number=4 --numeric-suffixes=1 --suffix-length=1 "$archive" "$archive.part"
+          cat "$archive".part{1,2,3,4} | cmp - "$archive"
+
+      - name: Upload LangEvals part 1 of 4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: langevals-3.37.0-part-1
+          path: |
+            ${{ runner.temp }}/fork-images/langevals-self-hosted-3.37.0/SHA256SUMS
+            ${{ runner.temp }}/fork-images/langevals-self-hosted-3.37.0/SOURCE_COMMIT
+            ${{ runner.temp }}/fork-images/langevals-self-hosted-3.37.0/langevals-3.37.0.tar.gz.part1
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload LangEvals part 2 of 4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: langevals-3.37.0-part-2
+          path: ${{ runner.temp }}/fork-images/langevals-self-hosted-3.37.0/langevals-3.37.0.tar.gz.part2
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload LangEvals part 3 of 4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: langevals-3.37.0-part-3
+          path: ${{ runner.temp }}/fork-images/langevals-self-hosted-3.37.0/langevals-3.37.0.tar.gz.part3
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload LangEvals part 4 of 4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: langevals-3.37.0-part-4
+          path: ${{ runner.temp }}/fork-images/langevals-self-hosted-3.37.0/langevals-3.37.0.tar.gz.part4
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1

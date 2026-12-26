@@ -100,6 +100,30 @@ set -euo pipefail
 gh run download "${RUN_ID:?}" -R xuzhu007/langwatch -p '*-self-hosted-3.37.0' -D fork-images
 ```
 
+如网络限制单文件大小，成功的离线演练还提供 4 个 LangEvals 分卷，保留 1 天。可改用下面的命令，在干净目录中从同一运行下载并复原原始镜像。分卷过期后仍可在 7 天保留期内下载完整制品。
+
+```bash
+set -euo pipefail
+download_fork_artifact() {
+  gh run download "${RUN_ID:?}" -R xuzhu007/langwatch -n "$1" -D "fork-images/$2"
+}
+for service in langwatch langwatch_nlp; do
+  artifact="$service-self-hosted-3.37.0"
+  download_fork_artifact "$artifact" "$artifact"
+done
+target=langevals-self-hosted-3.37.0
+for part in 1 2 3 4; do
+  download_fork_artifact "langevals-3.37.0-part-$part" "$target"
+done
+(
+  cd "fork-images/$target"
+  archive=langevals-3.37.0.tar.gz
+  cat "$archive".part{1,2,3,4} > "$archive"
+  sha256sum -c SHA256SUMS
+  rm -- "$archive".part{1,2,3,4}
+)
+```
+
 在内网主机的仓库根目录或 DBA 交付包根目录执行。将 `EXPECTED_COMMIT` 设为已核准的 40 位构建提交号。第一条命令只核对三个归档及来源，第二条命令再次核验后导入并检查标签。导入可能覆盖同名标签，上线前保留原镜像和配置。导入脚本不会启动服务或执行迁移。
 
 ```bash
@@ -147,6 +171,7 @@ BLOCK_LOCAL_HTTP_CALLS=true
 - **内网模型**。给 app、workers 和 NLP 的 `ALLOWED_PROXY_HOSTS` 都填入模型地址中的主机名，多个主机用逗号分隔。例如，模型地址为 `https://models.example.internal:8443/v1` 时填写 `models.example.internal`，省略协议、端口和路径。只写 `主机:端口` 可能导致保存供应商成功，随后由 NLP 发起的模型调用被拒绝。用「测试连接」确认模型网关实际返回成功。使用专用域名，在防火墙或网络策略层限制目标端口，保留 `BLOCK_LOCAL_HTTP_CALLS=true`。
 - **工作流和评测**。NLP 的 HTTP 和代码节点还支持按 `主机:端口` 放行，代码节点可访问 `LANGWATCH_ENDPOINT`。同一主机的无端口授权适用于所有端口。Compose 的 LangEvals 单独使用 `LANGEVALS_ALLOWED_PROXY_HOSTS`，只填逗号分隔的主机名。Helm 对应 `langevals.security.allowedProxyHosts`。元数据地址始终禁止。
 - 使用 LangWatchQL、SQL 工作台和依赖它们的仪表板或即时评测时，需 [ClickHouse 26.8+](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse) 及匹配的受限身份、视图和授权。外接 ClickHouse 时，确认每个节点的 `custom_settings_prefixes` 包含 `custom_`。按[上游权限说明](../../../docs/self-hosting/deployment/docker-compose.mdx)由 DBA 审核创建用户、角色、命名集合以及 PostgreSQL 角色的权限。切换前用实际只读身份验证查询和项目隔离。若未使用这些功能且业务库 DDL 由 DBA 管理，给一次性任务和 workers 设置 `SKIP_LWQL_PROVISION=true`。仓库默认 ClickHouse 0.4.0 内置 25.10.2.65，验证范围为常规自托管功能。
+- `SKIP_LWQL_PROVISION=true` 或 `1` 同时跳过启动时的 LWQL 配置和 worker 每五分钟触发的自动修复，避免用日常账号执行 DDL。已由 DBA 配好的环境仍可执行项目键映射回填。此开关不跳过 Prisma、升级账本或 ClickHouse Goose 迁移。
 
 ### 密钥和删除操作的上线检查
 
@@ -180,6 +205,8 @@ compose=(docker compose --project-directory . -p "${PROJECT_NAME:?}" --env-file 
 升级任务按发布顺序在共享库及每个私有路由执行原版 [Goose SQL](../../../packages/clickhouse-migrations/migrations)，升级身份需要相应 ClickHouse DDL 权限。若由 DBA 执行，请由 DBA 使用受控凭据运行同一镜像的升级任务，保持 Goose、各路由及升级账本一致。随后在**每个业务库**执行[只读 ClickHouse 验收](dba-3.37.0/clickhouse-verify.sql)，每库 72 行 `ok` 全为 `1`。
 
 观察两个阻塞步骤和六个后台步骤，检查 `upgrade status --json`、迁移日志和租户状态。旧服务异常退出时，心跳过期前部分步骤会等待旧写入者退出，待过期后重跑 `system-migrations-pass`。
+
+大实例或缺少历史账本的实例可能触发更早版本的回填。先启动新 workers 并确认能消费队列，再执行 `system-migrations-pass`。队列超过限额时，任务会暂停读取下一批租户。核对 Redis、PostgreSQL 和 ClickHouse 容量以及队列消耗速度。若有 `held` 或 `parked`，检查等待条件或错误，处理后重跑同一命令并复查。不要手工修改账本或仅凭进程就绪判断迁移完成。
 
 已有 3.31 账本通常无需人工确认。若旧实例首次补录账本，或账本记录过回滚到不支持写入者登记的版本，部分后台任务会额外等待 30 分钟。可以等待宽限期结束。只有逐一核实所有环境、节点和定时任务中的旧写入者均已退出且不会重启后，才可执行以下确认。它不会代替在线进程的版本检查。
 
