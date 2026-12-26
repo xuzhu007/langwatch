@@ -263,6 +263,8 @@ export async function completeTestSignIn({
   connection: Connection;
 }): Promise<void> {
   const origin = appOrigin({ baseURL });
+  // Domain proof changes the provider configuration. Starting mid-update invalidates the callback.
+  await expect.poll(() => connectionState({ page, org, connection })).toBe("VERIFIED");
   const started = await page.request.post("/api/auth/sign-in/sso", {
     data: {
       providerId: connection.connectionId,
