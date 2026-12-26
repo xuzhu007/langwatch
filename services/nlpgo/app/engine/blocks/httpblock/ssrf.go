@@ -180,7 +180,7 @@ func SafeDialer(opts SSRFOptions) func(ctx context.Context, network, addr string
 			Dialer: dialer,
 			Lookup: lookup,
 			Check: func(_ string, addrs []netip.Addr) error {
-				return checkResolved(host, addrs, opts, allow)
+				return opts.checkResolved(host, addrs, allow)
 			},
 		}
 		return pinned.DialContext(ctx, network, addr)
@@ -188,7 +188,7 @@ func SafeDialer(opts SSRFOptions) func(ctx context.Context, network, addr string
 }
 
 // checkResolved applies the policy to every address one dial resolved.
-func checkResolved(host string, addrs []netip.Addr, opts SSRFOptions, allow bool) error {
+func (opts SSRFOptions) checkResolved(host string, addrs []netip.Addr, allow bool) error {
 	if len(addrs) == 0 {
 		return ErrSSRFBlocked
 	}
