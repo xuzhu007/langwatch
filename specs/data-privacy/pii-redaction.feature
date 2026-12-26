@@ -137,6 +137,12 @@ Feature: Redacting personal data from traces
     Then the stored input has the CPF redacted
     And the invalid number is left intact
 
+  @unit
+  Scenario: A byte count grouped in threes stays intact
+    Given the resolved PII level for "web-app" is essential
+    When the input starts with "380 081 729 591 bytes free"
+    Then the text stays unchanged and the redaction count is zero
+
   # An Indian Aadhaar number is twelve digits, the first 2 to 9, the last a Verhoeff
   # check digit. Printed in 4-4-4 groups it is redacted on the check digit alone; a
   # bare twelve-digit run, or any number near the word "Aadhaar", needs that word.

@@ -884,7 +884,7 @@ describe("redaction of JSON text", () => {
       expect(JSON.parse(text)).toEqual({ content: stored });
     });
 
-    /** @scenario "Text with nothing to redact is stored as sent" */
+    /** @scenario "A byte count grouped in threes stays intact" */
     it("keeps a count in groups of three at the start of a line", () => {
       const text = "380 081 729 591 bytes free";
 
