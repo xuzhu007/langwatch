@@ -248,9 +248,8 @@ func TestLLMProxy_PiHarnessReadsUsageFromSSE(t *testing.T) {
 // upstream never answers, so ModifyResponse never runs and the span has to be
 // closed from the proxy's error path, marked as a failure.
 func TestLLMProxy_PiHarnessSynthesizesSpanForAnUnreachableUpstream(t *testing.T) {
-	gateway := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	deadURL := gateway.URL
-	gateway.Close() // the listener is gone: every dial is refused.
+	// The relay or ingest server can immediately reuse a closed test server's port.
+	const deadURL = "http://127.0.0.1:0"
 
 	relay := startRelay(t)
 	ingest := startSignallingIngest(t)

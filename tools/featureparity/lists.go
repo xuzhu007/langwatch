@@ -216,7 +216,6 @@ var (
 		"specs/experiments-v3/evaluator-configuration.feature",
 		"specs/experiments-v3/evaluator-mappings.feature",
 		"specs/experiments-v3/execution-controls.feature",
-		"specs/experiments-v3/http-agent-support.feature",
 		"specs/experiments-v3/per-dataset-mappings.feature",
 		"specs/experiments-v3/runner-configuration.feature",
 		"specs/experiments-v3/table-display.feature",

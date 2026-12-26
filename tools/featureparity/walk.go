@@ -69,7 +69,7 @@ func discoverPackageSpecRoots(root string) ([]string, error) {
 
 func specRoots(repo string) ([]string, error) {
 	roots := []string{filepath.Join(repo, "specs")}
-	for _, dir := range []string{"packages", "modules", "enterprise"} {
+	for _, dir := range []string{"packages", "modules", "enterprise", "apps"} {
 		found, err := discoverPackageSpecRoots(filepath.Join(repo, dir))
 		if err != nil {
 			return nil, err
