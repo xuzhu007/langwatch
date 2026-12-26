@@ -8,7 +8,8 @@ Feature: Enterprise sign-on journeys against the identity-provider simulator
   Each journey registers its own application at the simulator, so client
   secret and redirect enforcement stay on, and uses its own domain, so runs
   on a long-lived stack never collide. Sessions survive unless a step says
-  otherwise.
+  otherwise. Hosted sign-on requires an active Enterprise subscription even
+  though the hosted product does not use the self-hosted licence key.
 
   Background:
     Given the stack runs the deployment mode the journey names
@@ -68,6 +69,12 @@ Feature: Enterprise sign-on journeys against the identity-provider simulator
     Given the stack runs the hosted product with no licence configured
     When the administrator registers an OIDC connection
     Then the registration is accepted
+
+  @saas
+  Scenario: A hosted organisation without an Enterprise plan cannot register a connection
+    Given the hosted organisation has no Enterprise subscription
+    When the administrator registers an OIDC connection
+    Then registration is refused with HTTP 403 and "enterprise_plan_required"
 
   # S16, S01, S05 refusal
   @sh-free

@@ -30,6 +30,19 @@ the reason `OPENAI_API_KEY not set` when that variable is absent from the shell
 running the suite: a self-hosted organization gets no provider from the
 environment, so the journey adds one through `/settings/model-providers`.
 
+## SSO journeys
+
+Use a disposable test stack with the identity provider simulator, its DNS proof
+server and a trusted HTTPS issuer. Point `BASE_URL`, `DATABASE_URL` and
+`LANGWATCH_IDPSIM_URL` at that stack. For the hosted tests only, set
+`SIGN_UP_DISPOSABLE_EMAILS=allow` on the test server so the simulator's reserved
+`.test` addresses can register. Keep production sign-up policy unchanged.
+
+Run `pnpm exec playwright test --project=sso --grep @saas` in the corresponding
+deployment mode. The suite creates separate organisations with synthetic
+subscriptions and checks that an organisation without one is refused. Run
+`--project=sso --grep @sh-free` on a separate unlicensed self-hosted stack.
+
 ## Quick Start
 
 ```bash
