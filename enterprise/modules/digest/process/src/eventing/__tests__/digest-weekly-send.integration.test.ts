@@ -445,7 +445,8 @@ describe("the weekly digest send", () => {
       ]);
       expect(mail?.props.weekLabel).toBe("Nov 9 to 15");
       // The week cost $2.50; react-email's own `<!--$-->` markers are the only "$" left.
-      expect(mail?.email.html.replaceAll(/<!--\/?\$-->/g, "")).not.toContain("$");
+      const fragments = mail?.email.html.split(/<!--\/?\$-->/);
+      expect(fragments).not.toContainEqual(expect.stringContaining("$"));
       expect(mail?.email.html).not.toMatch(/cost/i);
       expect(mail?.email.subject).toBe("Acme: Your coding agents ran 5 sessions");
     });

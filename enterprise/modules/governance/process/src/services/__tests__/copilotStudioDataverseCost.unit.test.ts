@@ -81,7 +81,8 @@ function transcriptRow() {
   };
 }
 
-const COST_HOST = "management.azure.com";
+const COST_ORIGIN = "https://management.azure.com";
+const LOGIN_ORIGIN = "https://login.microsoftonline.com";
 
 // Every test re-imports the channel after resetModules; the first one also transformed its whole
 // module graph inside a test's 5s, which a loaded CI runner can exceed. Transform it up front.
@@ -113,7 +114,8 @@ beforeEach(() => {
     ssrfSafeFetch: async (url: string, init?: RequestInit) => {
       capturedCalls.push({ url, init });
 
-      if (url.includes(COST_HOST)) {
+      const { origin } = new URL(url);
+      if (origin === COST_ORIGIN) {
         const next = costReplies.shift() ?? {
           status: 200,
           body: capturedCostReply,
@@ -123,7 +125,7 @@ beforeEach(() => {
           headers: { "content-type": "application/json" },
         });
       }
-      if (url.includes("login.microsoftonline.com")) {
+      if (origin === LOGIN_ORIGIN) {
         return new Response(JSON.stringify({ access_token: "a-token" }), {
           status: 200,
           headers: { "content-type": "application/json" },
@@ -197,7 +199,8 @@ async function runPull({
   );
 }
 
-const costCalls = () => capturedCalls.filter((c) => c.url.includes(COST_HOST));
+const costCalls = () => capturedCalls.filter((call) => new URL(call.url).origin === COST_ORIGIN);
+const signInCalls = () => capturedCalls.filter((call) => new URL(call.url).origin === LOGIN_ORIGIN);
 const costEvents = (events: { action: string }[]) =>
   events.filter((event) => event.action === "cost_report");
 const conversationEvents = (events: { action: string }[]) =>
@@ -243,9 +246,7 @@ describe("the Azure cost read inside the Dataverse source", () => {
     /** @scenario "The daily bill is read as the currency the customer is billed in" */
     it("signs in for Azure Resource Manager, not for the environment", async () => {
       await runPull({ azureSubscriptionId: SUBSCRIPTION_ID });
-      const tokenCalls = capturedCalls.filter((c) => c.url.includes("login.microsoftonline.com"));
-
-      const scopes = tokenCalls.map((call) => requestBody(call.init));
+      const scopes = signInCalls().map((call) => requestBody(call.init));
       expect(
         scopes.some((body) =>
           body.includes(encodeURIComponent("https://management.azure.com/.default")),
@@ -703,8 +704,6 @@ describe("the Azure cost read inside the Dataverse source", () => {
  * Decision: ADR-128 §21 (v3.5).
  */
 describe("the billing identity beside the bot's", () => {
-  const signInCalls = () =>
-    capturedCalls.filter((call) => call.url.includes("login.microsoftonline.com"));
   const armScope = encodeURIComponent("https://management.azure.com/.default");
 
   describe("when the source carries both identities", () => {
