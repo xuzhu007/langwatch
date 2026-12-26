@@ -70,6 +70,13 @@ Feature: A pipeline's own event store
       Then the one query filters TenantId by the asked tenant set first, then the aggregate type and ids
       And it declares that tenant set, so the server holding them answers it
 
+    @unit
+    Scenario: A large tenant set reads history within the index query budget
+      Given a backfill page with one aggregate per tenant and a ready event log index
+      When the pipeline reads the page
+      Then it looks up tenants in bounded groups and reads the log once from the earliest bound
+      And if any tenant has no bound the read includes the full history
+
   Rule: A pipeline erases only its own aggregates' events
 
     # A GDPR erasure (ADR-217) deletes an owner's own event_log content, through the framework.

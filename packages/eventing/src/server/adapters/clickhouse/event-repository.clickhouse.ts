@@ -26,6 +26,9 @@ import { type EventLogIdIndex, eventLogOccurredRange } from "../../tables/event-
 import type { EventLogRetentionClient } from "../../tables/event-log-retention.ts";
 import { EventLogAppendFold, type EventLogInsert } from "./event-log-append-fold.ts";
 
+// A backfill can ask for 2,000 tenants at once. Leave admission slots for live queries.
+const INDEX_READ_BATCH_SIZE = 16;
+
 const NUMERIC_STRING_REGEX = /^-?\d+(\.\d+)?$/;
 
 /** Converts numeric strings to numbers, leaving JSON-encoded content as strings. */
@@ -248,25 +251,33 @@ export class EventingClickHouseEventRepository implements EventRepository {
     aggregates: readonly { tenantId: string; aggregateId: string }[];
     aggregateType: string;
   }): Promise<number | undefined> {
+    if (!this.eventLogIndex) return undefined;
     const idsByTenant = new Map<string, Set<string>>();
     for (const { tenantId, aggregateId } of aggregates) {
       const ids = idsByTenant.get(tenantId) ?? new Set<string>();
       ids.add(String(aggregateId));
       idsByTenant.set(tenantId, ids);
     }
-    const ranges = await Promise.all(
-      [...idsByTenant].map(([tenantId, ids]) =>
-        eventLogOccurredRange({
-          index: this.eventLogIndex,
-          read: "aggregate",
-          tenantId,
-          aggregateTypes: [aggregateType],
-          aggregateIds: [...ids],
-        }),
-      ),
-    );
-    if (ranges.length === 0 || ranges.some((range) => range === null)) return undefined;
-    return Math.min(...ranges.flatMap((range) => (range === null ? [] : [range.fromMs])));
+    const tenants = [...idsByTenant];
+    let floor: number | undefined;
+    for (let at = 0; at < tenants.length; at += INDEX_READ_BATCH_SIZE) {
+      const ranges = await Promise.all(
+        tenants.slice(at, at + INDEX_READ_BATCH_SIZE).map(([tenantId, ids]) =>
+          eventLogOccurredRange({
+            index: this.eventLogIndex,
+            read: "aggregate",
+            tenantId,
+            aggregateTypes: [aggregateType],
+            aggregateIds: [...ids],
+          }),
+        ),
+      );
+      for (const range of ranges) {
+        if (range === null) return undefined;
+        floor = floor === undefined ? range.fromMs : Math.min(floor, range.fromMs);
+      }
+    }
+    return floor;
   }
 
   private async getClient(tenantId: string): Promise<EventingClickHouseClient> {
