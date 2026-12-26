@@ -135,6 +135,9 @@ jobs:
         with:
           node-version: "24.22.1"
 
+      - name: Test packaging and import guards
+        run: node --test dev/scripts/upgrade-rehearsal/__tests__/*.unit.test.mjs
+
       - name: Download images from this run
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -142,21 +145,7 @@ jobs:
           path: ${{ runner.temp }}/fork-images
 
       - name: Verify and load the packaged images
-        run: |
-          for service in langwatch langwatch_nlp langevals; do
-            (
-              cd "${RUNNER_TEMP}/fork-images/${service}-self-hosted-3.37.0"
-              archive="${service}-3.37.0.tar.gz"
-              source_commit="$(cat SOURCE_COMMIT)"
-              checksum="$(sha256sum "$archive")"
-              test "$source_commit" = "$GITHUB_SHA"
-              test "$checksum" = "$(cat SHA256SUMS)"
-              printf 'Verified %s from %s\n' "$checksum" "$source_commit"
-              docker load -i "$archive"
-            )
-          done
-          docker image inspect --format '{{.Id}}' langwatch-fork:3.37.0 \
-            langwatch-fork-langwatch_nlp:3.37.0 langwatch-fork-langevals:3.37.0
+        run: bash dev/scripts/upgrade-rehearsal/load-fork-images.sh "${RUNNER_TEMP}/fork-images" "$GITHUB_SHA"
 
       - name: Load base dependencies before disconnecting the stack
         run: |
