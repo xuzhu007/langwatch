@@ -1,11 +1,12 @@
 /**
- * Every LangWatchQL door reaches the one placement gate, and a routed project's key-map row is
- * written through the LangWatchQL admin target only (ADR-200). Each run is counted by where it ran.
- * Spec: specs/lwql/isolation.feature, modules/dashboard/specs/dashboards-telemetry.feature
+ * LangWatchQL placement, provisioning and key-map writes through the admin target (ADR-200).
+ * Spec: specs/lwql/isolation.feature, specs/lwql/api.feature
+ * Spec: modules/dashboard/specs/dashboards-telemetry.feature
  * @vitest-environment node
  */
 import type { LangWatchQLKeyReach } from "@langwatch/analytics-contract";
 import type { AuthzApi } from "@langwatch/authz-contract";
+import { parseProcessConfig } from "@langwatch/config";
 import {
   PLATFORM_DEFAULT_DATA_PRIVACY,
   type DataPrivacyApi,
@@ -102,13 +103,22 @@ const ROUTED_ORIGIN = `http://${ROUTED}.memory.invalid:8123`;
 async function appOver({
   routedAnswer,
   routedPrivately = false,
+  withProvisioning = false,
   environment = {},
 }: {
   routedAnswer?: "provisioned";
   /** Sends `project-routed` to its own ClickHouse through the router, signing in as its reader. */
   routedPrivately?: boolean;
+  withProvisioning?: boolean;
   environment?: Readonly<Record<string, string>>;
 } = {}) {
+  const database = vi.fn((): never => {
+    throw new Error("opening the provisioning database requires DBA privileges");
+  });
+  const config = parseProcessConfig({
+    owners: [{ name: "analytics", config: AnalyticsModule.config }],
+    environment: { BASE_HOST: "https://app.langwatch.test", ...environment },
+  });
   const inserts: Parameters<ClickHouseAdminStatements["insert"]>[0][] = [];
   const admin: ClickHouseAdminStatements = {
     command: () => Promise.resolve(),
@@ -154,6 +164,7 @@ async function appOver({
       }),
       projects: createApiFixture<ProjectApi>({
         getOrganizationId: () => Promise.resolve(ORGANIZATION_ID),
+        listLwqlKeys: () => Promise.resolve({ projects: [project(SHARED)], next: null }),
         findById: (id) => Promise.resolve([ROUTED, SHARED].includes(id) ? project(id) : null),
         listByOrganization: ({ organizationId, limit }) =>
           Promise.resolve({
@@ -179,6 +190,18 @@ async function appOver({
       }),
       langWatchQl: {
         ...memory.langWatchQl,
+        ...(withProvisioning
+          ? {
+              postgres: {
+                configured: true as const,
+                host: "postgres.test",
+                port: 5432,
+                database: "postgres",
+                schema: "mydb",
+              },
+              database,
+            }
+          : {}),
         ...(routedPrivately
           ? {
               routeTenantSet: ({ tenantIds }: { tenantIds: readonly string[] }) =>
@@ -200,22 +223,7 @@ async function appOver({
         },
       },
     },
-    config: {
-      langwatchQl: {
-        url: void 0,
-        username: void 0,
-        database: void 0,
-        tenantSetting: void 0,
-        postgresHost: void 0,
-        accessModelMode: void 0,
-        sqlSingleNode: void 0,
-        clickhouseCluster: void 0,
-        installMethod: void 0,
-        aggregateMaxMembers: void 0,
-      },
-      tenantAnalyticsConcurrency: 4,
-      publicBaseUrl: "https://app.langwatch.test",
-    },
+    config: config.analytics,
     resources: { own: () => void 0, ownService: () => void 0 },
     secrets: analyticsTestSecrets({
       NEXTAUTH_SECRET: TEST_SESSION_SECRET,
@@ -223,7 +231,7 @@ async function appOver({
       ...environment,
     }),
   });
-  return { app, inserts, resolveSession };
+  return { app, inserts, resolveSession, database };
 }
 
 function codeOf(run: Promise<unknown>): Promise<string> {
@@ -475,6 +483,57 @@ describe("AnalyticsModule LangWatchQL run counter", () => {
       { caller: "rest_api", outcome: "query_memory_exceeded", target: "shared" },
       { caller: "workbench", outcome: "query_memory_exceeded", target: "shared" },
     ]);
+  });
+});
+
+describe("given a worker with both LangWatchQL stores configured", () => {
+  describe.each([
+    { mode: "sql", skip: "true" },
+    { mode: "rendered", skip: "1" },
+  ])("when the operator opts out of $mode provisioning", ({ mode, skip }) => {
+    /** @scenario "The worker honors the LangWatchQL provisioning opt-out without disabling key-map fills" */
+    it("leaves the schema alone and still fills missing project keys", async () => {
+      const { app, database, inserts } = await appOver({
+        withProvisioning: true,
+        environment: {
+          LWQL_ACCESS_MODEL_MODE: mode,
+          LWQL_POSTGRES_READER_PASSWORD: TEST_SESSION_SECRET,
+          SKIP_LWQL_PROVISION: skip,
+        },
+      });
+
+      await app.convergeLwqlAccessModel();
+      expect(await app.findLwqlAppOwnedDrift()).toEqual({
+        clickHouse: [],
+        postgres: [],
+        isKeyMapMissing: false,
+      });
+      await app.convergeLwqlAppOwnedObjects({
+        clickHouse: ["missing_view"],
+        postgres: [],
+        isKeyMapMissing: false,
+      });
+      expect(database).not.toHaveBeenCalled();
+      await expect(app.fillLwqlProjectKeys({ dryRun: false })).resolves.toEqual({
+        inserted: 1,
+        blankKeys: 0,
+      });
+      expect(inserts.flatMap(({ rows }) => rows.map((row) => row.TenantId))).toEqual([SHARED]);
+    });
+  });
+
+  /** @scenario "The worker honors the LangWatchQL provisioning opt-out without disabling key-map fills" */
+  it("still tries to provision a missing SQL access model by default", async () => {
+    const { app } = await appOver({
+      withProvisioning: true,
+      environment: {
+        LWQL_ACCESS_MODEL_MODE: "sql",
+        LWQL_POSTGRES_READER_PASSWORD: TEST_SESSION_SECRET,
+      },
+    });
+    await expect(app.convergeLwqlAccessModel()).rejects.toThrow(
+      "opening the provisioning database requires DBA privileges",
+    );
   });
 });
 

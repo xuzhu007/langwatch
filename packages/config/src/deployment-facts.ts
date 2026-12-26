@@ -157,6 +157,11 @@ export const { installMethod } = Config.define((c) => ({
   installMethod: c.env("INSTALL_METHOD", z.string().optional()),
 }));
 
+/** The upgrade task and the worker's scheduled check share the operator's DDL policy. */
+export const { skipLwqlProvision } = Config.define((c) => ({
+  skipLwqlProvision: c.env("SKIP_LWQL_PROVISION", environmentOneOrTrueSchema),
+}));
+
 /** The replicated ClickHouse's cluster: analytics probes and ops reads backups on each replica. */
 export const { clickhouseCluster } = Config.define((c) => ({
   clickhouseCluster: c.env("CLICKHOUSE_CLUSTER", z.string().optional()),

@@ -484,6 +484,10 @@ function lwqlProvisioningOperations({
         dryRun,
       }),
   };
+  if (settings.skipLwqlProvision) {
+    // The DBA owns schema changes. Key-map backfills still serve pre-provisioned readers.
+    return { ...LWQL_UNAVAILABLE, fillProjectKeys: operations.fillProjectKeys };
+  }
   return readerPassword === undefined ? warningCheckOff(operations) : operations;
 }
 

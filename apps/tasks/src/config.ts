@@ -3,6 +3,7 @@ import {
   environmentOneOrTrueSchema,
   nodeEnvironmentSchema,
   parseProcessConfig,
+  skipLwqlProvision,
   type ConfigOf,
 } from "@langwatch/config";
 import type { PrismaClient } from "@langwatch/prisma-client/generated";
@@ -15,7 +16,7 @@ import { z } from "zod";
 /** The migration runner's own controls. Connection strings are not among them. */
 export const tasksConfig = Config.define((c) => ({
   isSaaS: c.env("IS_SAAS", environmentOneOrTrueSchema),
-  skipLwqlProvision: c.env("SKIP_LWQL_PROVISION", environmentOneOrTrueSchema),
+  skipLwqlProvision,
   nodeEnvironment: c.env("NODE_ENV", nodeEnvironmentSchema),
   /** Routing, not a secret: which 1Password account the secrets chain asks. */
   onePasswordAccount: c.env("LANGWATCH_OP_ACCOUNT", z.string().optional()),

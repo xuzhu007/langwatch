@@ -4,6 +4,7 @@ import {
   type ConfigOf,
   installMethod,
   publicBaseUrl,
+  skipLwqlProvision,
 } from "@langwatch/config";
 import { z } from "zod";
 
@@ -21,6 +22,7 @@ export const analyticsServerConfig = Config.define((c) => ({
     postgresHost: c.env("LWQL_POSTGRES_HOST", z.string().optional()),
     accessModelMode: c.env("LWQL_ACCESS_MODEL_MODE", z.string().optional()),
     sqlSingleNode: c.env("LWQL_ACCESS_MODEL_SQL_SINGLE_NODE", z.string().optional()),
+    skipLwqlProvision,
     /** The replicas' cluster, so the credential probe reads on each one (#8858). */
     clickhouseCluster,
     /** On a Helm install the chart hands the passwords, so none are derived. */

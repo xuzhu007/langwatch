@@ -75,6 +75,7 @@ function boot(role: "api" | "worker") {
           postgresHost: undefined,
           accessModelMode: undefined,
           sqlSingleNode: undefined,
+          skipLwqlProvision: false,
           clickhouseCluster: undefined,
         },
         publicBaseUrl: PUBLIC_BASE_URL,

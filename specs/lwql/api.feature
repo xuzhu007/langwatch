@@ -486,6 +486,15 @@ Feature: LangWatchQL analytics SQL API — read-only native ClickHouse SQL over 
     Then the task provisions nothing and reads no project rows
     And the boot chain continues to the process it was going to start
 
+  @unit
+  Scenario: The worker honors the LangWatchQL provisioning opt-out without disabling key-map fills
+    Given both databases and the restricted reader are configured
+    And the operator has set SKIP_LWQL_PROVISION to true or 1
+    When the worker checks the SQL access model or the objects in a rendered installation
+    Then it does not open the provisioning database or repair missing objects
+    And a key-map fill still writes missing project rows
+    But without the opt-out the worker still provisions a missing SQL access model
+
   @integration
   Scenario: PG connection credentials are not exposed to the restricted identity
     Given a PG-resident table is mapped into ClickHouse through the server-side named collection
