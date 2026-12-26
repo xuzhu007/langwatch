@@ -62,7 +62,7 @@ trap cleanup EXIT
   printf '%s\n' 'BASE_HOST=http://app:5560' 'NEXTAUTH_URL=http://app:5560' 'AUTH_PROVIDER=email'
   printf '%s\n' 'LANGWATCH_CONNECT_DISABLED=true' 'DISABLE_USAGE_STATS=true' 'IS_SAAS=false'
   printf '%s\n' 'DISABLE_HTTPS_HEADERS=true' 'ENVIRONMENT=production'
-  printf '%s\n' 'BLOCK_LOCAL_HTTP_CALLS=true' 'ALLOWED_PROXY_HOSTS=app:5560' 'LANGEVALS_ALLOWED_PROXY_HOSTS=app'
+  printf '%s\n' 'BLOCK_LOCAL_HTTP_CALLS=true' 'ALLOWED_PROXY_HOSTS=app:5560,private-model' 'LANGEVALS_ALLOWED_PROXY_HOSTS=app'
   for key in NEXTAUTH_SECRET CREDENTIALS_SECRET API_TOKEN_JWT_SECRET LW_VIRTUAL_KEY_PEPPER \
     LW_GATEWAY_INTERNAL_SECRET LW_GATEWAY_JWT_SECRET LANGWATCH_NLP_INTERNAL_SECRET LANGY_INTERNAL_SECRET; do
     printf '%s=%s\n' "$key" "$(openssl rand -hex 32)"
@@ -74,6 +74,9 @@ services:
   app:
     ports: !reset []
     env_file: !override ["${SMOKE_ENV:?}"]
+    networks:
+      default:
+        aliases: [private-model]
   workers:
     env_file: !override ["${SMOKE_ENV:?}"]
   langwatch_nlp:
@@ -108,7 +111,8 @@ YAML
   .services.langevals.environment.BLOCK_LOCAL_HTTP_CALLS == "true" and
   .services.langevals.environment.ALLOWED_PROXY_HOSTS == "app" and
   (.services.langevals.environment | has("CREDENTIALS_SECRET") | not) and
-  .services.langwatch_nlp.environment.ALLOWED_PROXY_HOSTS == "app:5560" and
+  .services.langwatch_nlp.environment.ALLOWED_PROXY_HOSTS == "app:5560,private-model" and
+  (.services.app.networks.default.aliases | index("private-model") != null) and
   .services.langwatch_nlp.command == ["nlpgo"] and
   .services.langwatch_nlp.environment.SERVER_ADDR == ":5561" and
   .services.langwatch_nlp.environment.BLOCK_LOCAL_HTTP_CALLS == "true" and
@@ -221,6 +225,9 @@ nlp_secret=$(sed -n 's/^LANGWATCH_NLP_INTERNAL_SECRET=//p' "$SMOKE_ENV")
   <"$scratch/nlp.json" >"$scratch/nlp-response.json"
 jq -e '(.status == "success") and (.result.answer == "LANGWATCH")' "$scratch/nlp-response.json" >/dev/null
 
+"${compose[@]}" exec -T app node --input-type=module - \
+  <"$here/private-model-smoke.mjs" >"$scratch/private-model.txt"
+
 "${compose[@]}" exec -T langwatch_nlp /usr/bin/python3.11 - <<'PY' >"$scratch/nlp-models.txt"
 import json
 import os
@@ -260,4 +267,4 @@ latest_migration=$(find packages/clickhouse-migrations/migrations -name '*.sql' 
 latest_version=$((10#${latest_migration%%_*}))
 awk -v version="$latest_version" '$2 == version && $3 == 2 {ok=1} END {exit !ok}' "$scratch/clickhouse.tsv"
 
-echo 'PASS: isolated Compose, API and worker ready, trace ingestion/readback, evaluation, NLP code workflow, model catalogs, tokenizer caches, ClickHouse migrations, and egress blocked.'
+echo 'PASS: isolated Compose, API and worker ready, trace ingestion/readback, evaluation, NLP code workflow, private model access and isolation, model catalogs, tokenizer caches, ClickHouse migrations, and egress blocked.'

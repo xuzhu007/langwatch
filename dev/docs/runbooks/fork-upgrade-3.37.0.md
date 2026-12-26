@@ -114,7 +114,8 @@ BLOCK_LOCAL_HTTP_CALLS=true
 ```
 
 - NLP 在 `ENVIRONMENT=production` 等部署环境强制开启出站限制。向 app、workers 和 NLP 注入同一非空 `LANGWATCH_NLP_INTERNAL_SECRET`。启用私有模型端点时按上游配置分发验证公钥，NLP 容器不应持有签名私钥。
-- app 和 workers 的 `ALLOWED_PROXY_HOSTS` 按主机名匹配，填逗号分隔的主机名，省略协议、端口和路径。NLP 还能按 `主机:端口` 授权，代码节点可访问 `LANGWATCH_ENDPOINT` 指定的服务地址。需要限制 NLP 的模型端口时，在生产覆盖文件中单独覆盖 `langwatch_nlp.environment.ALLOWED_PROXY_HOSTS`，删除同一主机的宽泛授权。Compose 的 LangEvals 单独使用 `LANGEVALS_ALLOWED_PROXY_HOSTS`，仅填逗号分隔的主机名。Helm 对应 `langevals.security.allowedProxyHosts`。元数据地址始终禁止。
+- **内网模型**。给 app、workers 和 NLP 的 `ALLOWED_PROXY_HOSTS` 都填入模型地址中的主机名，多个主机用逗号分隔。例如，模型地址为 `https://models.example.internal:8443/v1` 时填写 `models.example.internal`，省略协议、端口和路径。只写 `主机:端口` 可能导致保存供应商成功，随后由 NLP 发起的模型调用被拒绝。用「测试连接」确认模型网关实际返回成功。使用专用域名，在防火墙或网络策略层限制目标端口，保留 `BLOCK_LOCAL_HTTP_CALLS=true`。
+- **工作流和评测**。NLP 的 HTTP 和代码节点还支持按 `主机:端口` 放行，代码节点可访问 `LANGWATCH_ENDPOINT`。同一主机的无端口授权适用于所有端口。Compose 的 LangEvals 单独使用 `LANGEVALS_ALLOWED_PROXY_HOSTS`，只填逗号分隔的主机名。Helm 对应 `langevals.security.allowedProxyHosts`。元数据地址始终禁止。
 - 使用 LangWatchQL、SQL 工作台和依赖它们的仪表板或即时评测时，需 [ClickHouse 26.8+](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse) 及匹配的受限身份、视图和授权。外接 ClickHouse 时，确认每个节点的 `custom_settings_prefixes` 包含 `custom_`。按[上游权限说明](../../../docs/self-hosting/deployment/docker-compose.mdx)由 DBA 审核创建用户、角色、命名集合以及 PostgreSQL 角色的权限。切换前用实际只读身份验证查询和项目隔离。若未使用这些功能且业务库 DDL 由 DBA 管理，给一次性任务和 workers 设置 `SKIP_LWQL_PROVISION=true`。仓库默认 ClickHouse 0.4.0 内置 25.10.2.65，验证范围为常规自托管功能。
 
 ## 分阶段切换和回退
