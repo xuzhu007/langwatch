@@ -267,6 +267,7 @@ import { OrganizationLifecycleNoticeService } from "../services/organization-lif
 import type { OrganizationLifecycleSenders } from "../services/organization-lifecycle-notice.service.ts";
 import {
   OrganizationMemberListingService,
+  type OrganizationMemberListingInput,
   type OrganizationMemberListingPage,
   type OrganizationMemberListingSenders,
 } from "../services/organization-member-listing.service.ts";
@@ -2554,12 +2555,9 @@ export class OrganizationModule implements OrganizationApi, TeamManagementApi {
   /**
    * The `organization:list-member-facts` step's page: one page of organizations' active members.
    */
-  listMemberFactsPage(input: {
-    afterOrganizationId: string | null;
-    limit: number;
-    dryRun: boolean;
-    signal?: AbortSignal;
-  }): Promise<OrganizationMemberListingPage> {
+  listMemberFactsPage(
+    input: OrganizationMemberListingInput,
+  ): Promise<OrganizationMemberListingPage> {
     return this.#memberListing.listPage(input);
   }
 

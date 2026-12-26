@@ -148,28 +148,38 @@ export class PrismaOrganizationRepository extends OrganizationRepository {
 
   async findActiveMemberPage({
     afterId,
+    afterUserId,
     limit,
   }: {
     afterId: string | null;
+    afterUserId?: string;
     limit: number;
   }): Promise<OrganizationActiveMemberPage> {
+    const resume =
+      afterId !== null && afterUserId !== void 0
+        ? { organizationId: afterId, userId: afterUserId }
+        : void 0;
+    const afterPage = afterId === null ? {} : { id: { gt: afterId } };
     const organizations = await this.database.organization.findMany({
       select: { id: true },
       orderBy: { id: "asc" },
-      ...(afterId === null ? {} : { where: { id: { gt: afterId } } }),
+      where: resume ? { id: { gte: resume.organizationId } } : afterPage,
       take: limit,
     });
     const ids = organizations.map(({ id }) => id);
     return {
       lastOrganizationId: ids.at(-1) ?? null,
       organizations: ids.length,
-      memberBatches: this.activeMemberBatches(ids),
+      memberBatches: this.activeMemberBatches(ids, resume),
     };
   }
 
-  private async *activeMemberBatches(ids: string[]) {
+  private async *activeMemberBatches(
+    ids: string[],
+    resume?: { organizationId: string; userId: string },
+  ) {
     if (ids.length === 0) return;
-    let after: { organizationId: string; userId: string } | undefined;
+    let after = resume;
     do {
       // Compare the keys directly: a member may leave between batches.
       const members = await this.database.organizationUser.findMany({

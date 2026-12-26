@@ -117,18 +117,26 @@ export class MemoryOrganizationRepository extends OrganizationRepository {
 
   async findActiveMemberPage({
     afterId,
+    afterUserId,
     limit,
   }: {
     afterId: string | null;
+    afterUserId?: string;
     limit: number;
   }): Promise<OrganizationActiveMemberPage> {
     const ids = [...this.memory.organizations.keys()]
-      .filter((id) => afterId === null || id > afterId)
+      .filter(
+        (id) => afterId === null || id > afterId || (id === afterId && afterUserId !== void 0),
+      )
       .toSorted()
       .slice(0, limit);
     // As the Postgres join: a membership with no user row is not listed.
     const members = this.memory.organizationUsers
       .filter((row) => ids.includes(row.organizationId) && row.disabledAt === null)
+      .filter(
+        (row) =>
+          row.organizationId !== afterId || afterUserId === void 0 || row.userId > afterUserId,
+      )
       .filter((row) => {
         const user = this.memory.users.get(row.userId);
         return user !== undefined && user.deactivatedAt === null;

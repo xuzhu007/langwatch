@@ -126,9 +126,11 @@ export abstract class OrganizationRepository {
   /**
    * Up to `limit` organizations in id order after `afterId`, system ones included, and their
    * members whose membership is not disabled and whose user is not deactivated.
+   * With `afterUserId`, finish the named organization from the next user first.
    */
   abstract findActiveMemberPage(input: {
     afterId: string | null;
+    afterUserId?: string;
     limit: number;
   }): Promise<OrganizationActiveMemberPage>;
   /** The usage report's counts; the caller never passes an empty organization list. */

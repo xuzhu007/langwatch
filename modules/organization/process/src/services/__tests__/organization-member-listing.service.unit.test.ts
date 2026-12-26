@@ -89,7 +89,17 @@ function listing() {
 /** The step as organization.module.ts composes it: the page walk over the listing's pages. */
 function runStep(
   service: OrganizationMemberListingService,
-  { dryRun = false, signal = new AbortController().signal } = {},
+  {
+    after,
+    dryRun = false,
+    signal = new AbortController().signal,
+    onPage = async () => {},
+  }: {
+    after?: string;
+    dryRun?: boolean;
+    signal?: AbortSignal;
+    onPage?: (page: { afterOrganizationId: string }) => Promise<void>;
+  } = {},
 ) {
   return OrganizationPageBackfillService.create({
     peers: {
@@ -100,10 +110,10 @@ function runStep(
     },
     pageSize: 1,
   }).backfill({
-    after: undefined,
+    after,
     dryRun,
     signal,
-    onPage: async () => {},
+    onPage,
   });
 }
 
@@ -133,6 +143,56 @@ beforeEach(() => {
 
 describe("given organizations with active, disabled and deactivated members", () => {
   describe("when one organization spans several batches", () => {
+    /** @scenario "The member listing can resume inside a large organization" */
+    it("resumes at the first unsaved member before moving on to the next organization", async () => {
+      const users = Array.from({ length: 1000 }, (_, i) => `member:${String(i).padStart(3, "0")}`);
+      for (const userId of users) member({ organizationId: "org_acme", userId });
+      const first = listing();
+      const controller = new AbortController();
+      let saved: string | undefined;
+      await expect(
+        runStep(first.service, {
+          signal: controller.signal,
+          onPage: async ({ afterOrganizationId }) => {
+            saved = afterOrganizationId;
+            controller.abort(new Error("worker stopped"));
+          },
+        }),
+      ).rejects.toThrow("worker stopped");
+      expect(first.batches.map((batch) => batch.length)).toEqual([500]);
+
+      const next = listing();
+      const result = await runStep(next.service, { after: saved });
+      expect(next.batches.map((batch) => batch.length)).toEqual([500, 1, 1]);
+      expect([...first.batches, ...next.batches].flat().map(({ userId }) => userId)).toEqual([
+        "ada",
+        ...users,
+        "linus",
+      ]);
+      expect(result.afterOrganizationId).toBe("org_empty");
+    });
+
+    /** @scenario "The member listing can resume inside a large organization" */
+    it("still accepts a checkpoint containing only a completed organization id", async () => {
+      const { service, batches } = listing();
+      await runStep(service, { after: "org_acme" });
+      expect(keysOf(batches)).toEqual(["org_beta:linus:member_listed"]);
+    });
+
+    /** @scenario "The member listing can resume inside a large organization" */
+    it("stops before sending the next batch if the queue or ledger refuses progress", async () => {
+      for (let i = 0; i < 500; i++) member({ organizationId: "org_acme", userId: `user-${i}` });
+      const { service, batches } = listing();
+      await expect(
+        runStep(service, {
+          onPage: async () => {
+            throw new Error("checkpoint refused");
+          },
+        }),
+      ).rejects.toThrow("checkpoint refused");
+      expect(batches.map((batch) => batch.length)).toEqual([500]);
+    });
+
     /** @scenario "The member listing streams a large organization in bounded batches" */
     it("records each member once and finishes the organization before advancing", async () => {
       const users = Array.from({ length: 1000 }, (_, index) => `user-${index}`);
@@ -144,7 +204,12 @@ describe("given organizations with active, disabled and deactivated members", ()
       expect(batches.map((batch) => batch.length)).toEqual([500, 500, 1]);
       expect(batches.flat().map(({ userId }) => userId)).toEqual(["ada", ...users.toSorted()]);
       expect(page).toEqual({ lastOrganizationId: "org_acme", organizations: 1, listed: 1001 });
-      const report = await runStep(service, { dryRun: true });
+      const report = await runStep(service, {
+        dryRun: true,
+        onPage: async () => {
+          throw new Error("a dry run must not advance the checkpoint");
+        },
+      });
       expect(report.changed).toBe(1002);
       expect(batches).toHaveLength(3);
     });

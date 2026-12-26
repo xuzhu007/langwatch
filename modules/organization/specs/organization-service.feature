@@ -223,6 +223,13 @@ Feature: Shared organization service
     And the page ends at the organization only after the last batch succeeds
 
   @unit
+  Scenario: The member listing can resume inside a large organization
+    Given more than a thousand active members in one organization
+    When a worker stops after saving the first member batch
+    Then the next worker sends the remaining members and the following organizations
+    And a checkpoint from a completed organization still starts after that organization
+
+  @unit
   Scenario: Member backfill appends are bounded per organization
     Given many listed members share one organization's event stream
     When the worker drains the listing commands

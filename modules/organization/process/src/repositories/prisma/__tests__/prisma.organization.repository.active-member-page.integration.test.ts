@@ -115,6 +115,16 @@ describe.skipIf(!DB_URL)("PrismaOrganizationRepository active member page", () =
         ...[active, ...extra].map((userId) => `${acme}/${userId}`),
         `${beta}/${active}`,
       ]);
+      const resumed = await repository.findActiveMemberPage({
+        afterId: acme,
+        afterUserId: extra[498],
+        limit: 2,
+      });
+      const remaining: string[] = [];
+      for await (const batch of resumed.memberBatches) {
+        for (const row of batch) remaining.push(`${row.organizationId}/${row.userId}`);
+      }
+      expect(remaining).toEqual([`${acme}/${extra[499]}`, `${beta}/${active}`]);
     } finally {
       await prisma.organizationUser.deleteMany({
         where: { organizationId: acme, userId: { in: extra } },
