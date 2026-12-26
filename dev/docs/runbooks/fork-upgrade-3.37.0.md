@@ -82,7 +82,7 @@ PGOPTIONS='-c search_path=mydb -c default_transaction_read_only=on' \
   psql -X -v ON_ERROR_STOP=1 -f "$dba/privileges.sql"
 ```
 
-预期列出 29 行，覆盖 22 张新增表、`_prisma_migrations` 和 6 张账本表。核对库名、身份、schema 和 `present`。按角色审核各操作列，无需将每列都授权。缺表时先核对 schema 并查验迁移结果。
+预期列出 30 行。22 张新增表、`_prisma_migrations` 和 6 张账本表共 29 行，在一次性升级后均应为 `present=true`。另有一张可选的 `_langwatch_serving_roster_override`，未使用人工确认或登记回滚时可以缺省，存在时运行身份应有 `can_select=true`。核对库名、身份和 schema，按角色审核各操作列，无需将每列都授权。缺少必需的表时先核对 schema 并查验迁移结果。
 
 - **一次性升级身份**。复用 `<业务 schema>_upgrade_ledger`。账本结构与 3.31.0 相同，但 `pnpm task upgrade` 仍对账本执行幂等建表和补列。使用原账本属主或等效身份，检查账本 schema 的 `schema_create`、已有表的 `owner_rights` 及读写权限。若只有 DBA 可以执行 DDL，由 DBA 使用此身份运行一次性任务。业务 schema 的 57 项变更由前述工单完成。
 - **日常运行身份**。业务库和账本均已升级到本镜像要求的版本、所有 ClickHouse 路由已就绪、关闭自动 LWQL 配置的还原库实测中，API 和 worker 仅用业务和账本的访问及读写权限即可启动、上报和回读 Trace，未授予两套 schema 的 CREATE 或属主权限，`_prisma_migrations` 只读。保留原有对象和序列的必要权限，确认 DBA 新建的表已向运行身份授权。首次安装、账本不完整、路由落后或需要补迁移时，先执行一次性升级任务并确认完成。
@@ -210,13 +210,30 @@ compose=(docker compose --project-directory . -p "${PROJECT_NAME:?}" --env-file 
 
 如果账本里仍有 `organization:list-member-facts`，按最大组织的有效成员数估算回填时间。新版按 500 条读取和发送成员，worker 对同一组织的历史成员事件每次最多合写 100 条。旧版本发出的消息仍沿用原来的批量设置。切换前应在原版本排空队列，保留 Redis 数据和升级账本。看到队列积压时先确认积压量持续下降，避免重复启动回填或清空 Redis。
 
-已有 3.31 账本通常无需人工确认。若旧实例首次补录账本，或账本记录过回滚到不支持写入者登记的版本，部分后台任务会额外等待 30 分钟。可以等待宽限期结束。只有逐一核实所有环境、节点和定时任务中的旧写入者均已退出且不会重启后，才可执行以下确认。它不会代替在线进程的版本检查。
+### 可选的旧写入者确认
+
+已有 3.31 账本通常无需人工确认。若旧实例首次补录账本，或账本记录过回滚到不支持写入者登记的版本，部分后台任务会额外等待 30 分钟。优先等待宽限期结束，此时无需额外建表。
+
+若必须提前确认，先由 DBA 在一次性升级后用账本属主执行[可选建表 SQL](dba-3.37.0/roster-override.sql)。按实际角色调整文件末尾的授权示例，确保运行身份在表创建时就能读取，再复查 `privileges.sql`。脚本不写确认记录，独立于 57 项业务迁移。两个命令 `upgrade old-writers-gone` 和 `upgrade pre-roster-rollback` 即使已建表也会执行幂等 DDL，只能由 DBA 使用一次性升级身份运行。后者只用于实际回滚到不支持写入者登记的版本，会重新打开部分迁移，正常发版不要执行。
+
+下面的命令假设 DBA 已接入目标库，并在工单副本中核对了业务 schema 和角色。将 `mydb` 替换为实际值。
 
 ```bash
-"${compose[@]}" run --rm --no-deps -w /app/apps/tasks workers pnpm task upgrade old-writers-gone
+PGOPTIONS='-c search_path=mydb' psql -X -v ON_ERROR_STOP=1 -f "$dba/roster-override.sql"
+```
+
+只有逐一核实所有环境、节点和定时任务中的旧写入者均已退出且不会重启后，才可执行以下确认。它不会代替在线进程的版本检查。后续回填和状态检查恢复使用日常身份。
+
+```bash
+(
+  export DATABASE_URL="${UPGRADE_DATABASE_URL:?}"
+  "${compose[@]}" run --rm --no-deps -e DATABASE_URL -w /app/apps/tasks workers pnpm task upgrade old-writers-gone
+)
 "${compose[@]}" run --rm --no-deps -w /app/apps/tasks workers pnpm task system-migrations-pass
 "${compose[@]}" run --rm --no-deps -w /app/apps/tasks workers pnpm task upgrade status --json
 ```
+
+### 上线前验收
 
 断开浏览器公网访问，打开 HTTP Agent 的请求体和工作流的 Python 编辑器，确认能编辑、保存和执行。Monaco 按需从同源 `/assets/monaco-<版本>/vs/` 加载脚本、样式和 Worker。反向代理须原样转发这些子目录，避免将静态资源重写成登录页。代码自动补全另需配置可访问的模型。
 
