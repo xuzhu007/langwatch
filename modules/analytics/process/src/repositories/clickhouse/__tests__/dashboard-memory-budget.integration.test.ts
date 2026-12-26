@@ -36,6 +36,13 @@ const RAG_DOCUMENT_COUNT = 2_000;
 /** The scaled-down `max_bytes_in_join` for a query that spills its join. */
 const SCALED_JOIN_BYTES = "30000000";
 
+// A spilling panel may return its first row after the client's 30 s idle timeout.
+// Keep the socket active while ClickHouse works within the test's existing deadline.
+const PROGRESS_HEADERS = {
+  send_progress_in_http_headers: 1,
+  http_headers_progress_interval_ms: "5000",
+} as const;
+
 /**
  * Span-model join stacks 3 aggregations; each spilled part costs memory to merge. At 100 MB spill
  * (production: 500 MB) on CAPPED_SETTINGS' 2 threads, passing runs peak at 145-193 MiB; runs were
@@ -48,6 +55,7 @@ const MODEL_GROUPED_SETTINGS = {
 
 /** The spilling count panels peak near 146 MiB on CI; the cap leaves them about a quarter more. */
 const CAPPED_SETTINGS = {
+  ...PROGRESS_HEADERS,
   max_threads: 2,
   max_memory_usage: "190000000",
   max_bytes_before_external_group_by: "30000000",
@@ -55,6 +63,7 @@ const CAPPED_SETTINGS = {
 
 /** The seed writes on one thread in 16k-row blocks: one default INSERT outgrows 1 GiB. */
 const SEED_SETTINGS = {
+  ...PROGRESS_HEADERS,
   max_threads: 1,
   max_insert_threads: "1",
   max_block_size: "16384",
