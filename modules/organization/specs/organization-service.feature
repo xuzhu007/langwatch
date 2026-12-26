@@ -223,6 +223,13 @@ Feature: Shared organization service
     And the page ends at the organization only after the last batch succeeds
 
   @unit
+  Scenario: Member backfill appends are bounded per organization
+    Given many listed members share one organization's event stream
+    When the worker drains the listing commands
+    Then it can append up to 100 member facts together
+    And live admissions keep their original delivery policy
+
+  @unit
   Scenario: Re-running the member listing step records nothing new
     Given the member listing step already ran
     When it runs again

@@ -103,6 +103,21 @@ const chosen = only(
 );
 
 describe("organization's lifecycle pipeline", () => {
+  /** @scenario "Member backfill appends are bounded per organization" */
+  it("coalesces historical member facts without batching live admissions", () => {
+    const { commands } = buildOrganizationLifecyclePipeline({
+      billingFacts: createApiFixture<BillingFactsApplier>({}, "BillingFactsApplier"),
+      licensingFacts: createApiFixture<LicensingFactsApplier>({}, "LicensingFactsApplier"),
+      memberFacts: createApiFixture<MemberFactsApplier>({}, "MemberFactsApplier"),
+    });
+    const listing = commands.find(({ definition }) => definition.name === "recordMemberListed");
+    const admission = commands.find(({ definition }) => definition.name === "recordMemberAdmitted");
+
+    expect(listing?.definition.options?.coalesceMaxBatch).toBe(100);
+    expect(admission).toBeDefined();
+    expect(admission?.definition.options?.coalesceMaxBatch).toBeUndefined();
+  });
+
   it("keys each event by what it records, so a resent command records nothing new", () => {
     expect(signedUp.idempotencyKey).toBe("org_acme:signed_up");
     expect(invited.idempotencyKey).toBe("org_acme:invited:invite_1,invite_2");

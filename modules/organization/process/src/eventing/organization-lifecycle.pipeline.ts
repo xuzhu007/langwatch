@@ -200,7 +200,10 @@ function lifecycleCommands() {
     .withCommand("recordMemberRoleChanged", RecordMemberRoleChangedCommand)
     .withCommand("recordMemberAdmitted", RecordMemberAdmittedCommand)
     .withCommand("recordCreated", RecordCreatedCommand)
-    .withCommand("recordMemberListed", RecordMemberListedCommand);
+    .withCommand("recordMemberListed", RecordMemberListedCommand, {
+      // Historical members share one queue group and have stable per-member keys.
+      coalesceMaxBatch: 100,
+    });
 }
 
 export type OrganizationLifecycleDefinition = ReturnType<
