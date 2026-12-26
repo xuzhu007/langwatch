@@ -232,7 +232,8 @@ describe.runIf(replicaUrls.length === 2)("given a pushed server of two replicas"
     /** @scenario "A plain MergeTree key map left on a Replicated database is replaced" */
     it("keeps the reader's self-policy, so the reader reads only its own project's row", async () => {
       const reader = createClient({
-        url: replicaUrls[0],
+        // Inline admin credentials would override the restricted reader in the client.
+        url: new URL(replicaUrls[0]!).origin,
         username: leftNames.restrictedUser,
         password: READER_PASSWORD,
         log: { level: ClickHouseLogLevel.OFF },
@@ -245,6 +246,7 @@ describe.runIf(replicaUrls.length === 2)("given a pushed server of two replicas"
         projectIds: [TENANT_A.tenantId],
       });
 
+      const identity = await selectRows<{ user: string }>(reader, "SELECT currentUser() AS user");
       const rows = await selectRows<{ TenantId: string }>(
         reader,
         `SELECT TenantId FROM ${left}.${LWQL_PROJECT_KEYS_VIEW} ORDER BY TenantId`,
@@ -255,6 +257,7 @@ describe.runIf(replicaUrls.length === 2)("given a pushed server of two replicas"
           `WHERE database = '${left}' AND table = '${LWQL_PROJECT_KEYS_VIEW}'`,
       );
 
+      expect(identity).toEqual([{ user: leftNames.restrictedUser }]);
       expect(rows).toEqual([{ TenantId: TENANT_A.tenantId }]);
       expect(policies.map((policy) => policy.short_name)).toEqual([
         accessModel.keyMapPolicyName(LWQL_PROJECT_KEYS_VIEW),
