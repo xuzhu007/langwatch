@@ -363,8 +363,9 @@ jobs:
           # tsconfigs, the Nx plugins that shape every target (dev/nx), the
           # workspace file and CI itself. Nx 23.2 has no task-level affected
           # (ADR-150, 2026-10-10). The lockfile is diffed per package by Nx.
-          if git diff --name-only "$BASE" HEAD | grep -qE \
-            '^(pnpm-workspace\.yaml|nx\.json|tsconfig(\.[a-z]+)?\.json|dev/nx/|packages/prisma-client/prisma/|\.github/|cmd/packagesuites/|tools/packagesuites/)'; then
+          # Read the whole diff. Under pipefail a short read can turn a match into git exit 141.
+          if git diff --name-only "$BASE" HEAD | grep -E \
+            '^(pnpm-workspace\.yaml|nx\.json|tsconfig(\.[a-z]+)?\.json|dev/nx/|packages/prisma-client/prisma/|\.github/|cmd/packagesuites/|tools/packagesuites/)' >/dev/null; then
             echo "apps=$ALL" >> "$GITHUB_OUTPUT"
             echo "narrowed=false" >> "$GITHUB_OUTPUT"
             echo "A global input changed — running all three applications." >> "$GITHUB_STEP_SUMMARY"
@@ -708,8 +709,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ -n "$BASE" ] && git cat-file -e "$BASE" 2>/dev/null && ! git diff --name-only "$BASE" HEAD \
-            | grep -qE '^(\.oxlintrc(\.[a-z]+)?\.jsonc|packages/oxlint-rules/|pnpm-workspace\.yaml|nx\.json|tsconfig(\.[a-z]+)?\.json|dev/nx/)' \
-            && ! git diff "$BASE" HEAD -- pnpm-lock.yaml | grep -qE '^[-+].*oxlint'; then
+            | grep -E '^(\.oxlintrc(\.[a-z]+)?\.jsonc|packages/oxlint-rules/|pnpm-workspace\.yaml|nx\.json|tsconfig(\.[a-z]+)?\.json|dev/nx/)' >/dev/null \
+            && ! git diff "$BASE" HEAD -- pnpm-lock.yaml | grep -E '^[-+].*oxlint' >/dev/null; then
             echo "base=$BASE" >> "$GITHUB_OUTPUT"
           fi
 
