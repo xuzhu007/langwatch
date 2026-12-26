@@ -5,7 +5,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 WORKDIR /usr/src/app
 
-RUN pip install --target . awslambdaric
+RUN pip install --no-cache-dir --target . awslambdaric
 
 # Copy workspace config and lock file
 COPY services/langevals/pyproject.toml services/langevals/uv.lock ./
@@ -16,7 +16,7 @@ COPY services/langevals/evaluators/ evaluators/
 COPY services/langevals/notebooks/pyproject.toml notebooks/
 
 # Install dependencies (frozen from lock file, no dev deps, all extras)
-RUN uv sync --frozen --no-dev --all-extras
+RUN uv sync --no-cache --frozen --no-dev --all-extras
 
 # No outbound calls from libraries at runtime. LangEvals prices calls from
 # LangWatch's own model catalog (langevals_core/model_pricing.py), so LiteLLM
@@ -29,17 +29,17 @@ ENV RAGAS_DO_NOT_TRACK=true
 ENV LANGWATCH_MODEL_PRICING_DIR=/usr/src/app/model-pricing
 ENV TIKTOKEN_CACHE_DIR=/usr/src/app/tiktoken
 ENV CUSTOM_TIKTOKEN_CACHE_DIR=/usr/src/app/tiktoken
+ENV PYTHONDONTWRITEBYTECODE=1
 COPY modules/model-provider/contract/src/catalog/model-catalog.json modules/model-provider/contract/src/catalog/model-catalog.overlay.json model-pricing/
 RUN uv run --no-sync python -c "import tiktoken; [tiktoken.get_encoding(name) for name in tiktoken.list_encoding_names()]"
 
 # Copy application code
 COPY services/langevals/langevals/ langevals/
 
-# Preload evaluators
-RUN PYTHONPATH="." uv run python langevals/server.py --preload
+# A fresh sync here would reinstall the development dependency group.
+RUN PYTHONPATH="." uv run --no-sync python langevals/server.py --preload
 
 ENV RUNNING_IN_DOCKER=true
-ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONPYCACHEPREFIX=/tmp/pycache
 ENV PATH="/usr/src/app/.venv/bin:$PATH"
 

@@ -232,10 +232,12 @@ print('NLP packaged model catalogue passed')
 PY
 
 "${compose[@]}" exec -T langevals python - <<'PY' >"$scratch/langevals-tokenizers.txt"
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
 import tiktoken
+assert find_spec('ipykernel') is None, 'LangEvals preload installed the development dependencies'
 catalog = Path(os.environ['LANGWATCH_MODEL_PRICING_DIR'])
 for filename in ['model-catalog.json', 'model-catalog.overlay.json']:
     assert isinstance(json.loads((catalog / filename).read_text()), (dict, list))
