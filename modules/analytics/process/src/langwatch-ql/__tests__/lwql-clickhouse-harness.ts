@@ -359,9 +359,12 @@ export async function startLangWatchQLClickHouse({
   facts = "fixture",
   extraConfigFiles = [],
   image = LWQL_CLICKHOUSE_TEST_IMAGE,
+  dedicated = false,
 }: {
   suite: string;
   facts?: LangWatchQLFactTableMode;
+  /** Reuse a server only within this suite when measuring resource consumption. */
+  dedicated?: boolean;
   /** The server image; LangWatchQL's own 26.8 unless a suite pins another. */
   image?: string;
   /** Extra server config files to install before ClickHouse starts. */
@@ -393,6 +396,7 @@ export async function startLangWatchQLClickHouse({
       // File copies are not part of the reuse hash; labels are. Without this a
       // changed XML keeps reusing a container running the previous config.
       "langwatch.test.lwql.config": configDigest,
+      ...(dedicated ? { "langwatch.test.lwql.suite": suite } : {}),
     })
     .withCopyFilesToContainer([
       {

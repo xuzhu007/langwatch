@@ -324,7 +324,12 @@ describe("given every ClickHouse view over a 30-day and a 300-day history", () =
   const floored = async () => (await measured()).filter((entry) => entry.isFloored);
 
   beforeAll(async () => {
-    harness = await startLangWatchQLClickHouse({ suite: "history-bounded", facts: "migrated" });
+    // Parallel Vitest files otherwise measure their workloads on this same ClickHouse server.
+    harness = await startLangWatchQLClickHouse({
+      suite: "history-bounded",
+      facts: "migrated",
+      dedicated: true,
+    });
     const facts = harness.factDatabase;
     await harness.applyAsAdmin(
       viewProvisioning.setupStatements({
