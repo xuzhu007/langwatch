@@ -70,6 +70,7 @@ e2e:
   - "modules/**"
   - "enterprise/**"
   - "sdks/python/**"
+  - "services/nlpgo/**"
   - "dev/tests/agentic-e2e/**"
   - "pnpm-lock.yaml"
   - "pnpm-workspace.yaml"

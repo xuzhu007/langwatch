@@ -1,362 +1,148 @@
 /**
- * Step definitions for Evaluations V3 HTTP Agent feature tests.
- * Source: specs/evaluations-v3/http-agent-support.feature
+ * Spec: specs/experiments-v3/http-agent-support.feature
  */
-import type { Page } from "@playwright/test";
-import { expect } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage } from "node:http";
 
-import { getProjectSlug } from "../helpers";
+import { freshEvaluationProject } from "../evaluations/fresh-project";
+import { test as base } from "../front-door/fixtures";
+import { expect, type Page } from "../test";
 
-// =============================================================================
-// Navigation Steps
-// =============================================================================
+type Echo = {
+  url: string;
+  calls: string[];
+  release: () => void;
+};
 
-/**
- * Given I am on the evaluations page
- */
-export async function givenIAmOnTheEvaluationsPage(page: Page) {
-  const projectSlug = await getProjectSlug(page);
-  await page.goto(`/${projectSlug}/evaluations`);
-  await expect(page).toHaveURL(/evaluations/);
+async function inputOf(request: IncomingMessage): Promise<string> {
+  let body = "";
+  for await (const chunk of request) body += chunk;
+  const { data } = JSON.parse(body) as { data: unknown };
+  if (typeof data !== "string") throw new Error("Missing HTTP agent input");
+  return data;
 }
 
-/**
- * When I click "New Evaluation" dropdown and select "Experiment"
- */
-export async function whenICreateNewExperiment(page: Page) {
-  // Click the dropdown button
-  await page.getByRole("button", { name: /new evaluation/i }).click();
-
-  // Select "Experiment" from the menu
-  await page.getByRole("menuitem", { name: /experiment/i }).click();
-
-  // Wait for redirect to workbench
-  await expect(page).toHaveURL(/experiments\/workbench\//, { timeout: 15000 });
-}
-
-// =============================================================================
-// Target Configuration Steps
-// =============================================================================
-
-/**
- * When I click "Add" button in targets section
- */
-export async function whenIClickAddTarget(page: Page) {
-  // Look for the Add button in the "Prompts or Agents" section
-  const addButton = page.getByRole("button", { name: /^add$/i }).first();
-  await addButton.click();
-}
-
-/**
- * When I select "Agent" from target type selector
- */
-export async function whenISelectAgentTargetType(page: Page) {
-  const agentCard = page.locator('[data-testid="target-type-agent"]');
-  await expect(agentCard).toBeVisible({ timeout: 5000 });
-  await agentCard.click();
-}
-
-/**
- * When I click "New Agent" button
- */
-export async function whenIClickNewAgent(page: Page) {
-  const newAgentButton = page.locator('[data-testid="new-agent-button"]');
-  await expect(newAgentButton).toBeVisible({ timeout: 5000 });
-  await newAgentButton.click();
-}
-
-/**
- * When I select "HTTP Agent" type
- */
-export async function whenISelectHTTPAgentType(page: Page) {
-  const httpAgentCard = page.locator('[data-testid="agent-type-http"]');
-  await expect(httpAgentCard).toBeVisible({ timeout: 5000 });
-  await httpAgentCard.click();
-}
-
-/**
- * When I configure HTTP agent with name, method, URL, body template, and output path
- */
-export async function whenIConfigureHTTPAgent(
-  page: Page,
-  config: {
-    name: string;
-    method: string;
-    url: string;
-    bodyTemplate: string;
-    outputPath: string;
-  },
-) {
-  // Fill in agent name
-  const nameInput = page.locator('[data-testid="agent-name-input"]').last();
-  await nameInput.fill(config.name);
-
-  // Select method (if different from default POST)
-  if (config.method !== "POST") {
-    const methodSelect = page.getByRole("combobox", { name: /method/i }).last();
-    await methodSelect.selectOption(config.method);
-  }
-
-  // Fill in URL
-  const urlInput = page.locator('[data-testid="url-input"]').last();
-  await urlInput.fill(config.url);
-
-  // Fill in body template
-  const bodyInput = page.getByLabel(/body template/i).last();
-  await bodyInput.fill(config.bodyTemplate);
-
-  // Fill in output path
-  const outputPathInput = page.getByLabel(/output path/i).last();
-  await outputPathInput.fill(config.outputPath);
-}
-
-/**
- * When I click "Create Agent" or "Save Agent"
- */
-export async function whenIClickCreateAgent(page: Page) {
-  const saveButton = page.locator('[data-testid="save-agent-button"]').last();
-  await saveButton.click();
-
-  // Wait for drawer to close
-  await expect(saveButton).not.toBeVisible({ timeout: 10000 });
-}
-
-// =============================================================================
-// Dataset Steps
-// =============================================================================
-
-/**
- * When I add dataset row with input and expected_output
- */
-export async function whenIAddDatasetRow(
-  page: Page,
-  rowIndex: number,
-  input: string,
-  expectedOutput: string,
-) {
-  // Click on input cell
-  const inputCell = page
-    .locator(`[data-testid="spreadsheet-cell"][data-row="${rowIndex}"][data-column="input"]`)
-    .last();
-  await inputCell.click();
-
-  // Type into the input cell
-  const inputTextbox = page.locator('textarea, input[type="text"]').last();
-  await inputTextbox.fill(input);
-  await inputTextbox.press("Enter");
-
-  // Click on expected_output cell
-  const expectedCell = page
-    .locator(
-      `[data-testid="spreadsheet-cell"][data-row="${rowIndex}"][data-column="expected_output"]`,
-    )
-    .last();
-  await expectedCell.click();
-
-  // Type into the expected_output cell
-  const expectedTextbox = page.locator('textarea, input[type="text"]').last();
-  await expectedTextbox.fill(expectedOutput);
-  await expectedTextbox.press("Enter");
-}
-
-// =============================================================================
-// Evaluator Steps
-// =============================================================================
-
-/**
- * When I add exact_match evaluator
- */
-export async function whenIAddExactMatchEvaluator(page: Page) {
-  // Click Add Evaluator button
-  const addEvaluatorButton = page.getByRole("button", { name: /add.*evaluator/i }).last();
-  await addEvaluatorButton.click();
-
-  // Select exact_match from list
-  const exactMatchOption = page.getByText("exact_match", { exact: true }).last();
-  await exactMatchOption.click();
-}
-
-/**
- * When I configure evaluator mappings
- */
-export async function whenIConfigureEvaluatorMappings(
-  page: Page,
-  config: { output: string; expected: string },
-) {
-  // This would configure the evaluator to compare target.output vs dataset.expected_output
-  // Implementation depends on actual UI - may need to select from dropdowns
-  const outputSelect = page.getByLabel(/output/i).last();
-  await outputSelect.selectOption(config.output);
-
-  const expectedSelect = page.getByLabel(/expected/i).last();
-  await expectedSelect.selectOption(config.expected);
-}
-
-// =============================================================================
-// Execution Steps
-// =============================================================================
-
-/**
- * When I click "Evaluate" button
- */
-export async function whenIClickEvaluate(page: Page) {
-  const evaluateButton = page.getByRole("button", { name: /^evaluate$/i }).last();
-  await evaluateButton.click();
-}
-
-/**
- * When I wait for evaluation to complete
- */
-export async function whenIWaitForEvaluationComplete(page: Page, rowCount: number) {
-  // Wait for all rows to complete execution
-  for (let i = 0; i < rowCount; i++) {
-    // Wait for loading skeletons to disappear
-    const loadingIndicator = page.locator(`[data-row="${i}"] [data-testid="loading-skeleton"]`);
-    await expect(loadingIndicator).not.toBeVisible({ timeout: 30000 });
-  }
-}
-
-/**
- * When I click play button on specific cell
- */
-export async function whenIClickPlayButtonOnCell(page: Page, rowIndex: number, columnId: string) {
-  const cell = page
-    .locator(`[data-testid="spreadsheet-cell"][data-row="${rowIndex}"][data-column="${columnId}"]`)
-    .last();
-  await cell.hover();
-
-  const playButton = cell.locator('[data-testid="cell-play-button"]');
-  await playButton.click();
-}
-
-/**
- * When I modify dataset row input
- */
-export async function whenIModifyDatasetRowInput(page: Page, rowIndex: number, newInput: string) {
-  const inputCell = page
-    .locator(`[data-testid="spreadsheet-cell"][data-row="${rowIndex}"][data-column="input"]`)
-    .last();
-  await inputCell.click();
-
-  const inputTextbox = page.locator('textarea, input[type="text"]').last();
-  await inputTextbox.clear();
-  await inputTextbox.fill(newInput);
-  await inputTextbox.press("Enter");
-}
-
-// =============================================================================
-// Verification Steps
-// =============================================================================
-
-/**
- * Then all target cells show echoed output
- */
-export async function thenTargetCellsShowOutput(
-  page: Page,
-  targetColumnId: string,
-  expectedOutputs: string[],
-) {
-  for (const [i, expectedOutput] of expectedOutputs.entries()) {
-    const cell = page
-      .locator(`[data-testid="spreadsheet-cell"][data-row="${i}"][data-column="${targetColumnId}"]`)
-      .last();
-    await expect(cell).toContainText(expectedOutput, { timeout: 15000 });
-  }
-}
-
-/**
- * Then evaluator cells show pass status
- */
-export async function thenEvaluatorCellsShowPass(
-  page: Page,
-  evaluatorColumnId: string,
-  rowCount: number,
-) {
-  for (let i = 0; i < rowCount; i++) {
-    // Look for green checkmark or "pass" indicator
-    const cell = page
-      .locator(
-        `[data-testid="spreadsheet-cell"][data-row="${i}"][data-column="${evaluatorColumnId}"]`,
-      )
-      .last();
-    const passIndicator = cell.locator(
-      '[data-testid="evaluation-pass"], .chakra-icon[data-status="pass"]',
-    );
-    await expect(passIndicator).toBeVisible({ timeout: 15000 });
-  }
-}
-
-/**
- * Then target header shows aggregate pass rate
- */
-export async function thenTargetHeaderShowsPassRate(page: Page, expectedRate: string | RegExp) {
-  const headerPassRate = page.getByText(expectedRate);
-  await expect(headerPassRate).toBeVisible({ timeout: 10000 });
-}
-
-/**
- * Then only specific row shows loading
- */
-export async function thenOnlyRowShowsLoading(page: Page, rowIndex: number) {
-  const loadingCell = page
-    .locator(`[data-row="${rowIndex}"] [data-testid="loading-skeleton"]`)
-    .last();
-  await expect(loadingCell).toBeVisible({ timeout: 5000 });
-}
-
-/**
- * Then other rows remain unchanged
- */
-export async function thenOtherRowsRemainUnchanged(
-  page: Page,
-  unchangedRows: number[],
-  columnId: string,
-  expectedOutputs: string[],
-) {
-  for (const [i, rowIndex] of unchangedRows.entries()) {
-    const expectedOutput = expectedOutputs[i];
-    if (expectedOutput === undefined) {
-      throw new Error(`Missing expected output for row index ${i}`);
+// The NLP process calls this endpoint itself. Hold the changed row until the test has
+// checked its in-flight state, independent of browser or runner speed.
+export const test = base.extend<{ echo: Echo }>({
+  echo: async ({ page }, use) => {
+    await page.route("https://cdn.jsdelivr.net/**", (route) => route.abort());
+    const calls: string[] = [];
+    let release!: () => void;
+    const changedRow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const server = createServer(async (request, response) => {
+      if (request.method !== "POST" || request.url !== "/post") {
+        response.writeHead(404).end();
+        return;
+      }
+      try {
+        const data = await inputOf(request);
+        calls.push(data);
+        if (data === "modified") await changedRow;
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ json: { data } }));
+      } catch {
+        response.writeHead(400).end();
+      }
+    });
+    await new Promise<void>((ready, fail) => {
+      server.once("error", fail);
+      server.listen(0, "127.0.0.1", ready);
+    });
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing echo address");
+      await use({ url: `http://127.0.0.1:${address.port}/post`, calls, release });
+    } finally {
+      release();
+      server.closeAllConnections();
+      await new Promise<void>((done) => server.close(() => done()));
     }
-    const cell = page
-      .locator(
-        `[data-testid="spreadsheet-cell"][data-row="${rowIndex}"][data-column="${columnId}"]`,
-      )
-      .last();
-    await expect(cell).toContainText(expectedOutput, { timeout: 5000 });
+  },
+});
+
+const inputs = ["hello", "world", "test123"];
+const evaluator = "Exact Match Evaluator";
+const ready = { timeout: 30_000 };
+
+export async function editCell(page: Page, row: number, column: string, value: string) {
+  const cell = page.getByTestId(`cell-${row}-${column}`);
+  await cell.dblclick();
+  const field = page.locator("[data-floating-cell-editor]").getByRole("textbox");
+  await field.fill(value);
+  await field.press("Tab");
+  await expect(cell).toHaveText(value);
+}
+
+export function targetCell(page: Page, row: number) {
+  return page
+    .locator("tr")
+    .filter({ has: page.getByTestId(`cell-${row}-input`) })
+    .locator("td")
+    .filter({ has: page.getByRole("button", { name: evaluator, exact: true }) });
+}
+
+async function createTarget(page: Page, url: string, suffix: string) {
+  await page.getByTestId("experiment-target-add").click(ready);
+  await page.getByTestId("target-type-agent").click(ready);
+  await page.getByTestId("new-agent-button").click(ready);
+  await page.getByTestId("agent-type-http").click(ready);
+  await page.getByTestId("agent-name-input").fill(`Echo ${suffix}`);
+  await page.getByTestId("url-input").fill(url);
+  const body = page.getByTestId("body-template-editor").locator(".monaco-editor").first();
+  await expect(body).toBeVisible(ready);
+  // Native paste avoids bracket completion, including on plain HTTP with no Clipboard API.
+  const path = page.getByPlaceholder("$.choices[0].message.content");
+  await path.fill('{"data":"{{input}}"}');
+  await path.press("ControlOrMeta+a");
+  await path.press("ControlOrMeta+c");
+  await path.fill("$.json.data");
+  await body.locator(".view-lines").first().click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("ControlOrMeta+v");
+  await expect(body).toContainText("{{input}}");
+  await page.getByTestId("save-agent-button").click();
+  await expect(page.getByTestId("target-header-button")).toContainText(`Echo ${suffix}`, ready);
+}
+
+async function addEvaluator(page: Page) {
+  await page.getByText("Add evaluator", { exact: true }).first().click();
+  await page.getByTestId("new-evaluator-button").click(ready);
+  await page.getByText("Expected Answer", { exact: true }).click(ready);
+  await page.getByText(evaluator, { exact: true }).click(ready);
+  await page.getByTestId("evaluator-name-input").fill(evaluator, ready);
+  await page.getByTestId("save-evaluator-button").click();
+  await expect(page.getByTestId("save-evaluator-button")).toBeHidden(ready);
+  await expect(targetCell(page, 0)).toBeVisible(ready);
+}
+
+export async function runExperiment(page: Page, echo: Echo) {
+  const slug = await freshEvaluationProject(page);
+  await page.goto(`/${slug}/experiments`);
+  await page.getByTestId("experiment-new-open").click(ready);
+  await page.getByTestId("experiment-new-create").click(ready);
+  await expect(page).toHaveURL(/experiments\/workbench\//, ready);
+  await createTarget(page, echo.url, randomUUID().slice(0, 8));
+  for (const [row, input] of inputs.entries()) {
+    await editCell(page, row, "input", input);
+    await editCell(page, row, "expected_output", input);
+  }
+  await addEvaluator(page);
+  await page.getByTestId("run-evaluation-button").click();
+  await expect(page.getByTestId("target-summary")).toContainText("100%", ready);
+  await expect(page.getByTestId("run-evaluation-button")).toHaveText("Run", ready);
+  expect(echo.calls.toSorted()).toEqual(inputs.toSorted());
+  for (const [row, input] of inputs.entries()) {
+    await expect(targetCell(page, row).getByText(input, { exact: true })).toBeVisible();
   }
 }
 
-/**
- * Then specific cell shows updated output
- */
-export async function thenCellShowsOutput(
-  page: Page,
-  rowIndex: number,
-  columnId: string,
-  expectedOutput: string,
-) {
-  const cell = page
-    .locator(`[data-testid="spreadsheet-cell"][data-row="${rowIndex}"][data-column="${columnId}"]`)
-    .last();
-  await expect(cell).toContainText(expectedOutput, { timeout: 15000 });
-}
-
-/**
- * Then evaluator shows fail status for specific row
- */
-export async function thenEvaluatorShowsFailForRow(
-  page: Page,
-  rowIndex: number,
-  evaluatorColumnId: string,
-) {
-  const cell = page
-    .locator(
-      `[data-testid="spreadsheet-cell"][data-row="${rowIndex}"][data-column="${evaluatorColumnId}"]`,
-    )
-    .last();
-  const failIndicator = cell.locator(
-    '[data-testid="evaluation-fail"], .chakra-icon[data-status="fail"]',
-  );
-  await expect(failIndicator).toBeVisible({ timeout: 15000 });
+export async function expectResult(page: Page, row: number, status: "Passed" | "Failed") {
+  await targetCell(page, row).getByRole("button", { name: evaluator, exact: true }).click();
+  const label = page.getByText(status, { exact: true });
+  await expect(label).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(label).toBeHidden();
 }

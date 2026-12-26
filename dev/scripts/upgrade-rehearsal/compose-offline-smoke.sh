@@ -149,6 +149,27 @@ wait_http workers http://127.0.0.1:2999/readyz 600
 wait_http app http://127.0.0.1:5560/readyz 300
 wait_http app http://langwatch_nlp:5561/healthz 90
 wait_http app http://langevals:5562/healthcheck 90
+# A shell fallback can return 200 HTML for a missing script. Compare the served bytes as well.
+"${compose[@]}" exec -T app node --input-type=module - <<'JS' >"$scratch/editor-assets.txt"
+import { strict as assert } from "node:assert";
+import { readFile, readdir } from "node:fs/promises";
+const root = "/app/apps/ui/dist/client/assets";
+const folders = (await readdir(root)).filter(name => /^monaco-\d/.test(name));
+assert.equal(folders.length, 1);
+const dir = folders[0] + "/vs";
+const workers = await readdir(root + "/" + dir + "/assets");
+for (const kind of ["editor", "json"]) {
+  assert(workers.some(name => name.startsWith(kind + ".worker-")));
+}
+for (const file of ["loader.js", "editor/editor.main.js", "editor/editor.main.css", ...workers.map(name => "assets/" + name)]) {
+  const path = "/" + dir + "/" + file;
+  const response = await fetch("http://127.0.0.1:5560/assets" + path, { redirect: "error" });
+  assert.equal(response.status, 200, path);
+  assert.match(response.headers.get("content-type") ?? "", file.endsWith(".css") ? /text\/css/ : /javascript/);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), await readFile(root + path), path);
+  console.log(path);
+}
+JS
 "${compose[@]}" exec -T app curl -fsSL --max-time 15 -D - -o /dev/null http://app:5560/ \
   | tr -d '\r' | grep -Ei '^(Content-Security-Policy|Strict-Transport-Security):' >"$scratch/http-headers.txt"
 grep -qi '^Content-Security-Policy:' "$scratch/http-headers.txt"
@@ -267,4 +288,4 @@ latest_migration=$(find packages/clickhouse-migrations/migrations -name '*.sql' 
 latest_version=$((10#${latest_migration%%_*}))
 awk -v version="$latest_version" '$2 == version && $3 == 2 {ok=1} END {exit !ok}' "$scratch/clickhouse.tsv"
 
-echo 'PASS: isolated Compose, API and worker ready, trace ingestion/readback, evaluation, NLP code workflow, private model access and isolation, model catalogs, tokenizer caches, ClickHouse migrations, and egress blocked.'
+echo 'PASS: isolated Compose, API and worker ready, offline editor assets, trace ingestion/readback, evaluation, NLP code workflow, private model access and isolation, model catalogs, tokenizer caches, ClickHouse migrations, and egress blocked.'

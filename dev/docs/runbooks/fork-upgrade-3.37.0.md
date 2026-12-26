@@ -153,6 +153,8 @@ compose=(docker compose --project-directory . -p "${PROJECT_NAME:?}" --env-file 
 "${compose[@]}" run --rm --no-deps -w /app/apps/tasks workers pnpm task upgrade status --json
 ```
 
+断开浏览器公网访问，打开 HTTP Agent 的请求体和工作流的 Python 编辑器，确认能编辑、保存和执行。Monaco 按需从同源 `/assets/monaco-<版本>/vs/` 加载脚本、样式和 Worker。反向代理须原样转发这些子目录，避免将静态资源重写成登录页。代码自动补全另需配置可访问的模型。
+
 检查旧 API Key 上报、新旧 Trace 回读、附件、内网模型调用、HTTP 登录和复制、搜索与 CSV、批量标注、模型 Max Tokens 读写后再放开流量。
 
 回退时停流并停止新版 app、workers，恢复原来三个镜像与配置，保留兼容扩展的 schema，先校验旧数据与新写入的回读。若要恢复已清理的令牌、成本或 TTL 已删除的数据，按同一时点恢复对应存储并对账切换后新增数据。不要手动删除 Prisma 或 Goose 记录来强制重跑。

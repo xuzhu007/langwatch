@@ -3,6 +3,7 @@ import path from "path";
 
 import { closeDb, findUserIdByEmail } from "./front-door/db";
 import { registerConfirmedAccount } from "./front-door/steps";
+import { dismissAccountOffers } from "./helpers";
 import { test as setup, expect } from "./test.ts";
 
 const AUTH_DIR = path.join(__dirname, "..", ".auth");
@@ -63,34 +64,7 @@ setup("authenticate", async ({ page, request }) => {
   await expect(page).not.toHaveURL(/\/auth\/signin/);
   console.log("Signed in successfully. Current URL:", page.url());
 
-  // The security offer is product behaviour, but leaving its modal open would
-  // obstruct every unrelated authenticated browser test that reuses this state.
-  const dismissNudgeResponse = await page.request.post("/api/trpc/user.dismissSecureAccountNudge", {
-    data: {},
-  });
-  const dismissNudgeData = await dismissNudgeResponse.json().catch(() => null);
-
-  if (!dismissNudgeResponse.ok() || dismissNudgeData?.error) {
-    throw new Error(
-      `dismissSecureAccountNudge failed: ${JSON.stringify(dismissNudgeData).slice(0, 500)}`,
-    );
-  }
-
-  // Same as the nudge: `JoinYourTeamTakeover` always has an offer for `@langwatch.ai` accounts, and
-  // its `aria-modal` hides the page from `getByRole` in every later suite.
-  const dismissJoinOfferResponse = await page.request.post(
-    "/api/trpc/identity.joinRequests.dismissOffer",
-    {
-      data: {},
-    },
-  );
-  const dismissJoinOfferData = await dismissJoinOfferResponse.json().catch(() => null);
-
-  if (!dismissJoinOfferResponse.ok() || dismissJoinOfferData?.error) {
-    throw new Error(
-      `joinRequests.dismissOffer failed: ${JSON.stringify(dismissJoinOfferData).slice(0, 500)}`,
-    );
-  }
+  await dismissAccountOffers(page);
 
   // Step 3: Create org + project via API if not already set up.
   // page.request inherits the browser session cookies from the sign-in above,

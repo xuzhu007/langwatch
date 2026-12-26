@@ -1,132 +1,25 @@
-# Test Plan: HTTP Agent Support in Evaluations V3
+# HTTP agent evaluations in the experiment workbench
 
-**Feature specification:** `specs/evaluations-v3/http-agent-support.feature`
+The two [HTTP agent scenarios](../../../../specs/experiments-v3/http-agent-support.feature) use a real browser, API, worker, NLP engine and LangEvals. Each test creates a fresh test account and project so saved experiments and agents stay out of the shared project. The HTTP target is a local fixture.
 
-## Overview
+## Run the tests
 
-This test plan covers HTTP Agent support in the Evaluations V3 Workbench. HTTP agents allow users to evaluate external AI agents exposed via HTTP endpoints.
+Use a disposable self-hosted stack with the API, worker, LangEvals and NLP running. The API and worker must share the NLP service URL and internal secret. Run the test process and NLP in the same network namespace so the NLP service can reach the test's loopback port. The CI job builds NLP from this checkout, enables local address blocking and allows the loopback host for this job only. Keep production access rules separate.
 
-**Base URL for E2E tests:** `http://localhost:5570`
+Run this command from the repository root with the test database and Redis configured for that stack. Set `LANGWATCH_E2E_BASE_URL` to its application origin.
 
----
-
-## Suite 1: Full Evaluation Run with HTTP Agent Target
-
-Covers feature scenario lines 222-231:
-
-```gherkin
-@e2e
-Scenario: Full evaluation run with HTTP agent target
-  Given I have an HTTP agent target pointing to a mock endpoint
-  And the mock endpoint echoes the input
-  And I have a dataset with 3 rows
-  And I have an exact_match evaluator
-  When I click "Evaluate"
-  Then the HTTP agent executes for all 3 rows
-  And evaluator results appear in the spreadsheet
-  And aggregate pass rate is shown in the target header
+```sh
+pnpm --filter langwatch-e2e-tests exec playwright test --project=chromium tests/evaluations-v3
 ```
 
-### Test 1: Complete HTTP agent evaluation workflow
+## Full evaluation
 
-**File:** `tests/evaluations-v3/http-agent-full-evaluation.spec.ts`
+[The full evaluation test](../tests/evaluations-v3/http-agent-full-evaluation.spec.ts) opens `/{project}/experiments`, creates a workbench and adds an HTTP agent. It blocks the editor's default CDN and checks the loader came from the application origin. The [test fixture](../tests/evaluations-v3/steps.ts) binds an ephemeral port on `127.0.0.1`. The agent posts `{"data":"{{input}}"}` to `/post` and extracts `$.json.data` from the response.
 
-**Steps:**
+Set both input and expected output to `hello`, `world` and `test123` in three rows. Add an Exact Match Evaluator and click **Run**. Verify one request per row, the three echoed outputs, a **Passed** result on each evaluator and a **100%** score in the header.
 
-1. Navigate to Evaluations page at `/{project}/evaluations`
-2. Click "New Evaluation" dropdown > "Experiment"
-3. Wait for redirect to `/experiments/workbench/{slug}`
-4. Click "Add" button in "Prompts or Agents" header
-5. Select "Agent" from TargetTypeSelectorDrawer
-6. Click "New Agent" in AgentListDrawer
-7. Select "HTTP Agent" in AgentTypeSelectorDrawer
-8. Configure HTTP agent:
-   - Name: "Echo API Agent"
-   - Method: POST
-   - URL: `https://httpbin.org/post`
-   - Body template: `{"data": "{{input}}"}`
-   - Output path: `$.json.data`
-9. Click "Create Agent"
-10. Add dataset rows:
-    - Row 0: input="hello", expected_output="hello"
-    - Row 1: input="world", expected_output="world"
-    - Row 2: input="test123", expected_output="test123"
-11. Add exact_match evaluator mapped to target.output vs dataset.expected_output
-12. Click "Evaluate"
-13. Wait for execution to complete
+## Single cell re-execution
 
-**Expected Results:**
+[The re-execution test](../tests/evaluations-v3/http-agent-cell-rerun.spec.ts) first runs its own three rows. Change the second input to `modified`, leave its expected output as `world` and run only that cell.
 
-- All 3 target cells show echoed output
-- All 3 evaluator chips show pass (green checkmark)
-- Target header shows aggregate "100%" or "3/3 passed"
-
----
-
-## Suite 2: Single Cell Re-execution
-
-Covers feature scenario lines 233-238:
-
-```gherkin
-@e2e
-Scenario: Single cell re-execution for HTTP agent
-  Given I have HTTP agent results from a previous run
-  When I click the play button on a specific cell
-  Then only that cell's HTTP request is re-executed
-  And the evaluators re-run for that cell
-```
-
-### Test 2: Re-execute single cell via play button
-
-**File:** `tests/evaluations-v3/http-agent-cell-rerun.spec.ts`
-
-**Prerequisites:** Evaluation results exist from Test 1
-
-**Steps:**
-
-1. Modify row 1 input from "world" to "modified"
-2. Hover over target cell in row 1
-3. Click the play button on the cell
-4. Wait for loading to complete
-
-**Expected Results:**
-
-- Only row 1 shows loading skeleton during execution
-- Rows 0 and 2 remain unchanged
-- Row 1 target cell now shows "modified"
-- Row 1 evaluator fails (output "modified" != expected "world")
-- Aggregate stats update to 2/3 pass rate
-
----
-
-## Navigation Paths
-
-- Evaluations page: `/{project}/evaluations`
-- New experiment: Click "New Evaluation" dropdown > "Experiment"
-- Workbench: `/{project}/experiments/workbench/{slug}`
-
-## Key Selectors
-
-- `data-testid="target-type-agent"` - Agent card in target type selector
-- `data-testid="new-agent-button"` - New Agent button
-- `data-testid="agent-type-http"` - HTTP Agent type card
-- `data-testid="agent-name-input"` - Name input field
-- `data-testid="url-input"` - URL input field
-- `data-testid="save-agent-button"` - Save/Create button
-- Globe icon indicates HTTP agent type in lists
-
-## Mock Endpoint
-
-Use `https://httpbin.org/post` which:
-
-- Accepts POST requests
-- Echoes request body in `.json` field
-- Publicly available, no auth required
-
-## Chakra UI Notes
-
-Use `.last()` to target visible dialog elements:
-
-```typescript
-await page.getByRole("button", { name: "Create Agent" }).last().click();
-```
+The fixture holds the new request while the test checks the running state. The first and last outputs and timings must stay unchanged throughout. Release the response, verify the second output is `modified` and the evaluator says **Failed**, then confirm the rounded score is **67%**. The fixture must have received exactly one additional request.

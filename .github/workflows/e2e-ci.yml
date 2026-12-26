@@ -50,6 +50,7 @@ jobs:
               - 'modules/**'
               - 'enterprise/**'
               - 'sdks/python/**'
+              - 'services/nlpgo/**'
               - 'dev/tests/agentic-e2e/**'
               # The single lockfile, workspace definition, root manifest and
               # hoist config live at the repo root since ADR-076; a dependency
@@ -128,7 +129,7 @@ jobs:
       # Plain containers started in the background, not a `services:` block: the
       # image pulls overlap the checkout and install, and the wait steps hold the
       # first step that reads each (specs/ci/app-ci-datastores.feature). The upgrade's
-      # datastores pull first. No nlpgo runs here, so a scenario run is only queued.
+      # datastores pull first. The HTTP agent cases also run nlpgo from this checkout.
       # Postgres is checked over TCP and ClickHouse gets no CLICKHOUSE_DB: either init
       # server answers a check inside the container before the published port is up.
       - name: Start the datastores and langevals in the background
@@ -234,6 +235,9 @@ jobs:
       - name: Prepare files
         run: pnpm start:prepare:files && pnpm ensure:built
 
+      - name: Build the NLP service for the HTTP agent tests
+        run: go build -o "$RUNNER_TEMP/langwatch-service" ./cmd/service
+
       - name: Install goose
         run: bash .github/scripts/install-goose.sh
 
@@ -270,25 +274,29 @@ jobs:
           # The api started below serves the suite; the e2e stack borrows it instead of booting its own.
           LANGWATCH_E2E_BASE_URL: "http://localhost:5570"
         run: |
+          LANGWATCH_NLP_INTERNAL_SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::$LANGWATCH_NLP_INTERNAL_SECRET"
+          export LANGWATCH_NLP_INTERNAL_SECRET
+          SERVER_ADDR=127.0.0.1:5563 BLOCK_LOCAL_HTTP_CALLS=true ALLOWED_PROXY_HOSTS=127.0.0.1 \
+            "$RUNNER_TEMP/langwatch-service" nlpgo > "$RUNNER_TEMP/nlpgo.log" 2>&1 &
+          service_pids=("$!")
+          trap 'kill "${service_pids[@]}" 2>/dev/null || true' EXIT
+          curl -fsS --max-time 5 --retry 20 --retry-delay 1 --retry-connrefused "$LANGWATCH_NLP_SERVICE/healthz"
+
           # Start the API process in the background. It serves the REST and
           # tRPC families AND the browser bundle built above.
           API_PORT=5570 pnpm --filter @langwatch/platform-api start &
-          APP_PID=$!
+          service_pids+=("$!")
           # The worker folds the projections the api waits on (grants, sign-in
           # routing); without it every command that reads its own write times out.
           pnpm --filter @langwatch/worker start &
-          WORKER_PID=$!
+          service_pids+=("$!")
 
           # Wait for app to be ready (global-setup.ts also checks, but this ensures the process is up)
           sleep 5
 
           # Run tests from the self-contained e2e package; the sso and licence journeys need their own modes
           cd dev/tests/agentic-e2e && pnpm test --project=unit --project=journey --project=chromium
-          TEST_EXIT=$?
-
-          # Cleanup
-          kill $APP_PID $WORKER_PID || true
-          exit $TEST_EXIT
 
       - name: Upload test results
         if: always()
