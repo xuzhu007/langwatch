@@ -26,6 +26,7 @@ import {
 import { nowInstant, Temporal, toDate, type Instant } from "@langwatch/time";
 
 import {
+  MEMBER_LISTING_BATCH_SIZE,
   OrganizationRepository,
   type PersonalWorkspaceFeatureProject,
   type PersonalWorkspaceResourceIds,
@@ -143,7 +144,16 @@ export class MemoryOrganizationRepository extends OrganizationRepository {
         userId: row.userId,
         joinedAt: row.createdAt,
       }));
-    return { lastOrganizationId: ids.at(-1) ?? null, organizations: ids.length, members };
+    function* memberBatches() {
+      for (let index = 0; index < members.length; index += MEMBER_LISTING_BATCH_SIZE) {
+        yield members.slice(index, index + MEMBER_LISTING_BATCH_SIZE);
+      }
+    }
+    return {
+      lastOrganizationId: ids.at(-1) ?? null,
+      organizations: ids.length,
+      memberBatches: memberBatches(),
+    };
   }
 
   /** The memory rows carry no legacy single sign-on column, so no provider is named here. */

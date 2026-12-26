@@ -74,11 +74,57 @@ describe.skipIf(!DB_URL)("PrismaOrganizationRepository active member page", () =
   /** @scenario "The member listing reads only active memberships from Postgres" */
   it("lists only the active member, with its membership's creation time", async () => {
     const page = await repository.findActiveMemberPage({ afterId: prefix, limit: 2 });
+    const memberships = [];
+    for await (const batch of page.memberBatches) {
+      for (const row of batch) {
+        memberships.push([row.organizationId, row.userId, row.joinedAt.epochMilliseconds]);
+      }
+    }
 
     expect(page.lastOrganizationId).toBe(beta);
     expect(page.organizations).toBe(2);
-    expect(
-      page.members.map((row) => [row.organizationId, row.userId, row.joinedAt.epochMilliseconds]),
-    ).toEqual([[acme, active, joinedAt.getTime()]]);
+    expect(memberships).toEqual([[acme, active, joinedAt.getTime()]]);
+  });
+
+  /** @scenario "Removing the last member of a batch does not skip the next members" */
+  it("continues across organizations even if the cursor membership disappears", async () => {
+    const extra = Array.from({ length: 500 }, (_, i) => `z-${tag}-${String(i).padStart(3, "0")}`);
+    try {
+      await prisma.user.createMany({
+        data: extra.map((id) => ({ id, email: `${id}@acme.test` })),
+      });
+      await prisma.organizationUser.createMany({
+        data: [
+          ...extra.map((userId) => ({ userId, organizationId: acme, role: "MEMBER" as const })),
+          { userId: active, organizationId: beta, role: "MEMBER" },
+        ],
+      });
+      const page = await repository.findActiveMemberPage({ afterId: prefix, limit: 2 });
+      const batches: string[][] = [];
+      for await (const members of page.memberBatches) {
+        batches.push(members.map(({ organizationId, userId }) => `${organizationId}/${userId}`));
+        const last = members.at(-1);
+        if (batches.length === 1 && last) {
+          await prisma.organizationUser.deleteMany({
+            where: { organizationId: last.organizationId, userId: last.userId },
+          });
+        }
+      }
+      expect(batches.map((batch) => batch.length)).toEqual([500, 2]);
+      expect(batches.flat()).toEqual([
+        ...[active, ...extra].map((userId) => `${acme}/${userId}`),
+        `${beta}/${active}`,
+      ]);
+    } finally {
+      await prisma.organizationUser.deleteMany({
+        where: {
+          OR: [
+            { organizationId: acme, userId: { in: extra } },
+            { organizationId: beta, userId: active },
+          ],
+        },
+      });
+      await prisma.user.deleteMany({ where: { id: { in: extra } } });
+    }
   });
 });

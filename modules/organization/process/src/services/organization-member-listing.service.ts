@@ -1,6 +1,6 @@
 /**
  * The member listing step's page: a page of organizations' active members, each recorded as one
- * `member_listed` fact in one batch, so a peer fills its member copy from organization's log.
+ * `member_listed` fact, so a peer fills its member copy from organization's log.
  * Spec: modules/organization/specs/organization-service.feature
  */
 import type { EventingCommandSender } from "@langwatch/eventing";
@@ -46,10 +46,12 @@ export class OrganizationMemberListingService {
     afterOrganizationId,
     limit,
     dryRun,
+    signal,
   }: {
     afterOrganizationId: string | null;
     limit: number;
     dryRun: boolean;
+    signal?: AbortSignal;
   }): Promise<OrganizationMemberListingPage> {
     // Taken before the read, so a membership change saved meanwhile is the newer fact.
     const occurredAt = nowInstant().epochMilliseconds;
@@ -57,11 +59,15 @@ export class OrganizationMemberListingService {
       afterId: afterOrganizationId,
       limit,
     });
-    if (!dryRun && page.members.length > 0) {
+    let listed = 0;
+    for await (const members of page.memberBatches) {
+      signal?.throwIfAborted();
+      listed += members.length;
+      if (dryRun) continue;
       const senders = this.#senders;
       if (!senders) throw new Error("organization_lifecycle is not registered in this process");
       await senders.recordMemberListed.sendBatch(
-        page.members.map(({ organizationId, userId, joinedAt }) => ({
+        members.map(({ organizationId, userId, joinedAt }) => ({
           tenantId: organizationId,
           organizationId,
           userId,
@@ -74,7 +80,7 @@ export class OrganizationMemberListingService {
     return {
       lastOrganizationId: page.lastOrganizationId,
       organizations: page.organizations,
-      listed: page.members.length,
+      listed,
     };
   }
 }

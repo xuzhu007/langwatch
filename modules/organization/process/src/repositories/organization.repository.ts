@@ -69,12 +69,17 @@ export type OrganizationActiveMemberRow = Readonly<{
   joinedAt: Instant;
 }>;
 
-/** A page of organizations in id order and their active members. */
+/** One organization can have far more members than fit in a single command batch. */
+export const MEMBER_LISTING_BATCH_SIZE = 500;
+
+/** A page of organizations in id order and their active members in bounded batches. */
 export type OrganizationActiveMemberPage = Readonly<{
   /** The page's last organization, where the next page starts; null past the end. */
   lastOrganizationId: string | null;
   organizations: number;
-  members: readonly OrganizationActiveMemberRow[];
+  memberBatches:
+    | AsyncIterable<readonly OrganizationActiveMemberRow[]>
+    | Iterable<readonly OrganizationActiveMemberRow[]>;
 }>;
 
 /**

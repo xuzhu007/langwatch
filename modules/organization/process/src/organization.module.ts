@@ -137,7 +137,7 @@ export const organizationProcessModule: PublishedProcessModule<
         const { changed, ...report } = await OrganizationPageBackfillService.create({
           peers: {
             page: async (input) => {
-              const { listed, ...page } = await app.listMemberFactsPage(input);
+              const { listed, ...page } = await app.listMemberFactsPage({ ...input, signal });
               return { ...page, changed: listed };
             },
           },

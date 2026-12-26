@@ -2558,6 +2558,7 @@ export class OrganizationModule implements OrganizationApi, TeamManagementApi {
     afterOrganizationId: string | null;
     limit: number;
     dryRun: boolean;
+    signal?: AbortSignal;
   }): Promise<OrganizationMemberListingPage> {
     return this.#memberListing.listPage(input);
   }

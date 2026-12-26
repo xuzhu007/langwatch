@@ -129,6 +129,50 @@ beforeEach(() => {
 });
 
 describe("given organizations with active, disabled and deactivated members", () => {
+  describe("when one organization spans several batches", () => {
+    /** @scenario "The member listing streams a large organization in bounded batches" */
+    it("records each member once and finishes the organization before advancing", async () => {
+      const users = Array.from({ length: 1000 }, (_, index) => `user-${index}`);
+      for (const userId of users) member({ organizationId: "org_acme", userId });
+      const { service, batches } = listing();
+
+      const page = await service.listPage({ afterOrganizationId: null, limit: 1, dryRun: false });
+
+      expect(batches.map((batch) => batch.length)).toEqual([500, 500, 1]);
+      expect(batches.flat().map(({ userId }) => userId)).toEqual(["ada", ...users.toSorted()]);
+      expect(page).toEqual({ lastOrganizationId: "org_acme", organizations: 1, listed: 1001 });
+      const report = await runStep(service, { dryRun: true });
+      expect(report.changed).toBe(1002);
+      expect(batches).toHaveLength(3);
+    });
+
+    /** @scenario "The member listing streams a large organization in bounded batches" */
+    it("rejects an interrupted page and reuses its membership keys on retry", async () => {
+      for (let i = 0; i < 500; i++) {
+        member({ organizationId: "org_acme", userId: `member-${i}` });
+      }
+      const controller = new AbortController();
+      const interrupted = listing();
+      interrupted.service.connect({
+        recordMemberListed: {
+          sendBatch: async (batch) => {
+            interrupted.batches.push([...batch]);
+            controller.abort(new Error("lease lost"));
+          },
+        },
+      });
+      const page = { afterOrganizationId: null, limit: 1, dryRun: false };
+
+      await expect(
+        interrupted.service.listPage({ ...page, signal: controller.signal }),
+      ).rejects.toThrow("lease lost");
+      expect(interrupted.batches).toHaveLength(1);
+      const retry = listing();
+      expect((await retry.service.listPage(page)).listed).toBe(501);
+      expect(keysOf(retry.batches.slice(0, 1))).toEqual(keysOf(interrupted.batches));
+    });
+  });
+
   describe("when the member listing step runs", () => {
     /** @scenario "Existing active members are listed as organization's facts by the member listing step" */
     it("sends one fact per active membership, with when it joined, marked backfilled", async () => {

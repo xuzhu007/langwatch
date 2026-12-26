@@ -32,6 +32,7 @@ import { Prisma, type PrismaClient, type Team } from "@langwatch/prisma-client/g
 import { fromDate, toDate, type Instant } from "@langwatch/time";
 
 import {
+  MEMBER_LISTING_BATCH_SIZE,
   OrganizationRepository,
   type OrganizationSettingsCipher,
   type PersonalWorkspaceFeatureProject,
@@ -159,21 +160,43 @@ export class PrismaOrganizationRepository extends OrganizationRepository {
       take: limit,
     });
     const ids = organizations.map(({ id }) => id);
-    if (ids.length === 0) return { lastOrganizationId: null, organizations: 0, members: [] };
-    const members = await this.database.organizationUser.findMany({
-      where: { organizationId: { in: ids }, disabledAt: null, user: { deactivatedAt: null } },
-      select: { organizationId: true, userId: true, createdAt: true },
-      orderBy: [{ organizationId: "asc" }, { userId: "asc" }],
-    });
     return {
       lastOrganizationId: ids.at(-1) ?? null,
       organizations: ids.length,
-      members: members.map(({ organizationId, userId, createdAt }) => ({
+      memberBatches: this.activeMemberBatches(ids),
+    };
+  }
+
+  private async *activeMemberBatches(ids: string[]) {
+    if (ids.length === 0) return;
+    let after: { organizationId: string; userId: string } | undefined;
+    do {
+      // Compare the keys directly: a member may leave between batches.
+      const members = await this.database.organizationUser.findMany({
+        where: {
+          organizationId: { in: ids },
+          disabledAt: null,
+          user: { deactivatedAt: null },
+          ...(after && {
+            OR: [
+              { organizationId: { gt: after.organizationId } },
+              { organizationId: after.organizationId, userId: { gt: after.userId } },
+            ],
+          }),
+        },
+        select: { organizationId: true, userId: true, createdAt: true },
+        orderBy: [{ organizationId: "asc" }, { userId: "asc" }],
+        take: MEMBER_LISTING_BATCH_SIZE,
+      });
+      const last = members.at(-1);
+      if (!last) return;
+      yield members.map(({ organizationId, userId, createdAt }) => ({
         organizationId,
         userId,
         joinedAt: fromDate(createdAt),
-      })),
-    };
+      }));
+      after = members.length === MEMBER_LISTING_BATCH_SIZE ? last : undefined;
+    } while (after);
   }
 
   async countUsage({

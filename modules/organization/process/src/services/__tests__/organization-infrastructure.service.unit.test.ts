@@ -59,7 +59,7 @@ class StubRepository extends OrganizationRepository {
   }
 
   async findActiveMemberPage(): Promise<OrganizationActiveMemberPage> {
-    return { lastOrganizationId: null, organizations: 0, members: [] };
+    return { lastOrganizationId: null, organizations: 0, memberBatches: [] };
   }
 
   async findOperatorRows(): Promise<[]> {
