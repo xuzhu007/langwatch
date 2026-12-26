@@ -126,11 +126,9 @@ func (r Repo) Steps(ctx context.Context, baseRef string, releasedRefs ...string)
 		}
 		for _, step := range bases {
 			step.Release = releaseOf[id]
-			head, err := reader.read("HEAD", step.Path)
-			if err != nil {
+			if err := reader.matchHead(baseRef, &step); err != nil {
 				return StepInput{}, err
 			}
-			step.HeadPath, step.Head = step.Path, blockAt(head, id, step.wholeFile)
 			if step.Head == "" {
 				if !headSearched {
 					if headDeclared, err = r.declaringFiles(ctx, "HEAD", ids); err != nil {
@@ -192,13 +190,66 @@ func (reader *fileReader) findBlock(ref, id string, declared []declaration) (str
 	return "", "", nil
 }
 
-// blockAt returns id's step call in content, or the whole
-// content when the base declaration was the whole file.
-func blockAt(content, id string, wholeFile bool) string {
-	if wholeFile && content != "" {
-		return content
+// A rules file can export a step id alongside unrelated code. Follow a
+// direct named import to freeze the actual call, retaining the whole-file
+// fallback when the base declaration cannot be resolved.
+func (reader *fileReader) matchHead(baseRef string, step *ReleasedStep) error {
+	head, err := reader.read("HEAD", step.Path)
+	if err != nil {
+		return err
 	}
-	return stepBlock(content, id)
+	step.HeadPath = step.Path
+	if !step.wholeFile {
+		step.Head = stepBlock(head, step.ID)
+		return nil
+	}
+	step.Head = head
+	root, source, ok := strings.Cut(step.Path, "/process/src/")
+	if !ok {
+		return nil
+	}
+	module := path.Join(root, "process/src", path.Base(root)+".module.ts")
+	binding := stepBinding{id: step.ID, source: "./" + source}
+	baseModule, err := reader.read(baseRef, module)
+	if err != nil {
+		return err
+	}
+	call := binding.call(step.Base, baseModule)
+	if call == "" {
+		return nil
+	}
+	headModule, err := reader.read("HEAD", module)
+	if err != nil {
+		return err
+	}
+	step.Path, step.HeadPath = module, module
+	step.Base, step.Head = call, binding.call(head, headModule)
+	step.wholeFile = false
+	return nil
+}
+
+type stepBinding struct{ id, source string }
+
+func (binding stepBinding) call(rules, module string) string {
+	export := regexp.MustCompile(`(?m)^export\s+const\s+([A-Za-z_$][\w$]*)\s*=\s*` + quotedLiteral(binding.id) + `\s*;`)
+	match := export.FindStringSubmatchIndex(rules)
+	if len(match) < 4 || codeDepths(rules)[match[0]] != 0 {
+		return ""
+	}
+	name := rules[match[2]:match[3]]
+	imports := regexp.MustCompile(`(?m)^import\s*\{([^}]*)\}\s*from\s*` + quotedLiteral(binding.source))
+	for _, loc := range imports.FindAllStringSubmatchIndex(module, -1) {
+		if codeDepths(module)[loc[0]] != 0 {
+			continue
+		}
+		for item := range strings.SplitSeq(module[loc[2]:loc[3]], ",") {
+			if strings.TrimSpace(item) == name {
+				property := regexp.MustCompile(`\bid\s*:\s*` + regexp.QuoteMeta(name) + `\s*[,}]`)
+				return stepCallBlock(module, property)
+			}
+		}
+	}
+	return ""
 }
 
 // fileReader reads files at a ref once each. A file the ref's tree does not
@@ -240,21 +291,31 @@ var stepCalls = []string{"defineMigrationStep(", "defineProjectionReplayStep("}
 // stepBlock returns the call declaring id: a step call (stepCalls) whose id
 // property is id, else the id-index fill naming it (idIndexBlock).
 func stepBlock(content, id string) string {
-	if block := stepCallBlock(content, id); block != "" {
+	if block := stepCallBlock(content, idProperty(id)); block != "" {
 		return block
 	}
 	return idIndexBlock(content, id)
 }
 
-// stepCallBlock returns the step call (stepCalls) whose id property is id,
-// found by balanced brackets from the call start; empty when none is.
-func stepCallBlock(content, id string) string {
-	for _, loc := range idProperty(id).FindAllStringIndex(content, -1) {
-		for _, call := range stepCalls {
-			for start := strings.LastIndex(content[:loc[0]], call); start >= 0; start = strings.LastIndex(content[:start], call) {
-				if end := closingParen(content, start+len(call)-1); end > loc[1] {
-					return content[start : end+1]
-				}
+// stepCallBlock finds a step call enclosing a matching id property in code.
+func stepCallBlock(content string, property *regexp.Regexp) string {
+	for _, loc := range property.FindAllStringIndex(content, -1) {
+		if block := enclosingStepCall(content, loc); block != "" {
+			return block
+		}
+	}
+	return ""
+}
+
+func enclosingStepCall(content string, loc []int) string {
+	depths := codeDepths(content)
+	if depths[loc[0]] < 0 {
+		return ""
+	}
+	for _, call := range stepCalls {
+		for start := strings.LastIndex(content[:loc[0]], call); start >= 0; start = strings.LastIndex(content[:start], call) {
+			if end := closingParen(content, start+len(call)-1); depths[start] >= 0 && end >= loc[1] {
+				return content[start : end+1]
 			}
 		}
 	}

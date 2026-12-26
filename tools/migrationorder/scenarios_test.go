@@ -246,6 +246,51 @@ func TestStepsLeavesTheRestOfAReleasedStepFileAlone(t *testing.T) {
 	}
 }
 
+// @scenario "A released step uses an id imported from a rules file"
+func TestReleasedStepWithImportedID(t *testing.T) {
+	const (
+		source  = "modules/topic/process/src/rules/cluster.rules.ts"
+		module  = "modules/topic/process/src/topic.module.ts"
+		rules   = "export const CLUSTER_ID = \"topic:seed-clusters\";\nexport const max = 1;\n"
+		binding = "import {\n  CLUSTER_ID,\n  max,\n} from \"./rules/cluster.rules.ts\";\n"
+	)
+	for _, call := range []string{"defineMigrationStep", "defineProjectionReplayStep"} {
+		original := binding + "export const seed = " + call + "({ id: CLUSTER_ID, run: seedClusters });\n"
+		for _, c := range []struct {
+			name, headRules, headModule string
+			want                        int
+		}{
+			{"other rule", strings.Replace(rules, "1;", "2;", 1), original, 0},
+			{"other registration", rules, original + "export const extra = defineMigrationStep({ id: 'topic:new' });\n", 0},
+			{"different call", rules, strings.Replace(original, "seedClusters", "newSeed", 1), 1},
+			{"new id", strings.Replace(rules, "topic:seed-clusters", "topic:changed", 1), original, 1},
+			{"different import", rules, strings.Replace(original, "cluster.rules", "other.rules", 1), 1},
+			{"removed call", rules, binding + "// " + call + "({ id: CLUSTER_ID, run: seedClusters });\n", 1},
+		} {
+			t.Run(call+"/"+c.name, func(t *testing.T) {
+				root := initRepo(t)
+				writeAndCommit(t, root, source, rules)
+				writeAndCommit(t, root, module, original)
+				writeAndCommit(t, root, "packages/upgrade/releases/3.21.0.json", releasedManifest)
+				gitIn(t, root, "checkout", "-q", "-b", "feature")
+				if c.headRules != rules {
+					writeAndCommit(t, root, source, c.headRules)
+				}
+				if c.headModule != original {
+					writeAndCommit(t, root, module, c.headModule)
+				}
+				in, err := migrationorder.Repo{Root: root}.Steps(t.Context(), "main")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := migrationorder.CheckSteps(in); len(got) != c.want || (len(got) == 1 && got[0].Entry != module) {
+					t.Errorf("want %d findings on %s, got %+v", c.want, module, got)
+				}
+			})
+		}
+	}
+}
+
 // @scenario "A released replay step freezes only its own call"
 func TestStepsFreezesOnlyAReleasedReplayStepCall(t *testing.T) {
 	const (

@@ -93,6 +93,12 @@ Feature: Migration order check
     And a migration the PR adds that main never released is still judged against the branch
 
   @unit
+  Scenario: Two Prisma migrations with the same timestamp were already released together
+    Given two different Prisma directories with the same timestamp on a pinned release line
+    When the branch imports both under their published names and with their original SQL
+    Then the check accepts both as history
+
+  @unit
   Scenario: A new migration shares a key with a released migration the PR ports
     Given the PR ports a migration main released, numbered 41
     When the PR also adds a migration main never released, numbered 41
@@ -170,6 +176,14 @@ Feature: Migration order check
     Given a release manifest on the base branch names the code step "topic:seed-clusters"
     When the PR edits the declaring file outside the declaration, reformats the declaration, or moves it unchanged to another file
     Then the check passes
+
+  @unit
+  Scenario: A released step uses an id imported from a rules file
+    Given the module declares a migration or replay using a directly imported constant
+    And that constant names a released step
+    When the PR edits an unrelated rule beside the constant
+    Then the check passes
+    But changing the exported id, its import or the declaring call still fails
 
   # A replay step is declared with defineProjectionReplayStep, not defineMigrationStep;
   # its call is frozen like any step's, not the module file around it.
