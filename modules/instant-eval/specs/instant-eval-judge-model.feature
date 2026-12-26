@@ -592,6 +592,13 @@ Feature: Instant Evals answers an LLM-as-a-judge evaluator as its model
       And the judge holds one spend row for each request
 
     @integration
+    Scenario: The spend catch-up reads many projects in separate ledger queries
+      Given a large organization with confirmed spend in more than one batch of projects
+      When the spend catch-up walks the ledger
+      Then each ledger query is scoped to at most 500 projects
+      And every batch starts at its own first page and contributes its spend once
+
+    @integration
     Scenario: A re-run spend catch-up copies the spend old pods wrote during a rollback
       Given the judge holds $0.40 of spend for an organization
       And old pods wrote $0.20 more to the gateway ledger only, during a rollback

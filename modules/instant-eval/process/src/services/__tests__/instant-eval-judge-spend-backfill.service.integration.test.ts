@@ -103,6 +103,53 @@ function catchUpBesideJudge({ ledger }: { ledger: LedgerRow[] }) {
 }
 
 describe("InstantEvalJudgeSpendBackfillService", () => {
+  describe("given more projects than fit in one ledger query", () => {
+    /** @scenario "The spend catch-up reads many projects in separate ledger queries" */
+    it("pages each batch independently without losing or double counting spend", async () => {
+      const projects = Array.from({ length: 1001 }, (_, index) => `project-${index}`);
+      const ledger = ledgerOf(
+        [0, 499, 500, 1000].map((id) =>
+          ledgerRow({ tenantId: `project-${id}`, requestId: `request-${id}`, cents: 10 }),
+        ),
+      );
+      const judge = judgeHolding();
+      const sizes: number[] = [];
+      const service = InstantEvalJudgeSpendCatchUpService.create({
+        peers: {
+          listProjectIds: async () => [...projects, "project-0"],
+          ledger: {
+            listConfirmedSpendByRequestType: async (input) => {
+              sizes.push(input.tenantIds.length);
+              return ledger.listConfirmedSpendByRequestType(input);
+            },
+          },
+          judges: judge.judges,
+        },
+      });
+      const input = { organizationId: ORGANIZATION };
+
+      const report = await service.copyLedgerSpend(input);
+
+      expect(sizes).toEqual([500, 500, 500, 500, 500, 1, 1]);
+      expect(report).toEqual({
+        ledgerRows: 4,
+        ledgerNanoUsd: 40 * CENTS,
+        copied: 4,
+        alreadyHeld: 0,
+      });
+      expect(judge.spendNanoUsd()).toBe(40 * CENTS);
+      expect(await service.copyLedgerSpend(input)).toEqual({
+        ...report,
+        copied: 0,
+        alreadyHeld: 4,
+      });
+      expect(await service.copyLedgerSpend({ ...input, isDryRun: true })).toEqual({
+        ...report,
+        copied: 0,
+      });
+    });
+  });
+
   describe("given $0.40 of Instant Evals spend in the gateway ledger over two requests", () => {
     describe("when the spend catch-up runs twice", () => {
       /** @scenario "The spend catch-up copies every ledger row once" */
