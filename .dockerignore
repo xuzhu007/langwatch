@@ -21,6 +21,14 @@
 !.env.example
 !**/.env.example
 **/.venv
+**/__pycache__
+**/*.pyc
+
+# Local browser sessions and test captures can include private project data.
+**/.auth
+**/playwright-report
+**/test-results
+browser-tests
 
 dist
 # Host-built binaries (.bin/<name>/<name>). A macOS build of haven or the langy
