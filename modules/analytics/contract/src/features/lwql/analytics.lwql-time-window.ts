@@ -37,10 +37,38 @@ export const LWQL_SOURCES_PARAMETER = "dashboard_context_sources";
 
 /** SQL without its comments and with its string literals emptied: what a statement executes. */
 export function lwqlExecutedText(sql: string): string {
-  // One left-to-right pass, so `--` inside a literal and a quote inside a comment stay inert.
-  return sql.replace(/\/\*[\s\S]*?\*\/|--[^\n]*|'(?:[^'\\]|\\.|'')*'/g, (token) =>
-    token.startsWith("'") ? "''" : " ",
-  );
+  // An unfinished token consumes the rest of the editor buffer. Do not rescan
+  // its contents for more openers when no closing delimiter exists.
+  const opener = /\/\*|--|'/g;
+  const parts: string[] = [];
+  let offset = 0;
+  for (let token = opener.exec(sql); token; token = opener.exec(sql)) {
+    const literal = token[0] === "'";
+    parts.push(sql.slice(offset, token.index), literal ? "''" : " ");
+    offset = literal
+      ? endOfLiteral(sql, opener.lastIndex)
+      : endOfComment(sql, opener.lastIndex, token[0] === "--");
+    opener.lastIndex = offset;
+  }
+  parts.push(sql.slice(offset));
+  return parts.join("");
+}
+
+function endOfComment(sql: string, start: number, line: boolean): number {
+  const close = sql.indexOf(line ? "\n" : "*/", start);
+  if (close === -1) return sql.length;
+  return line ? close : close + 2;
+}
+
+function endOfLiteral(sql: string, start: number): number {
+  for (let i = start; i < sql.length; i++) {
+    if (sql[i] === "\\" || (sql[i] === "'" && sql[i + 1] === "'")) {
+      i++;
+    } else if (sql[i] === "'") {
+      return i + 1;
+    }
+  }
+  return sql.length;
 }
 
 /** The sources placeholder, with the spacing inside its type the server's type check allows. */
