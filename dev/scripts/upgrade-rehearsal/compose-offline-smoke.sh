@@ -115,6 +115,7 @@ YAML
   (.services.app.networks.default.aliases | index("private-model") != null) and
   .services.langwatch_nlp.command == ["nlpgo"] and
   .services.langwatch_nlp.environment.SERVER_ADDR == ":5561" and
+  .services.langwatch_nlp.environment.LANGWATCH_ENDPOINT == "http://app:5560" and
   .services.langwatch_nlp.environment.BLOCK_LOCAL_HTTP_CALLS == "true" and
   .services.langwatch_nlp.environment.LANGWATCH_PRIVATE_ENDPOINTS_SIGNING_KEY == ""
 ' >/dev/null
@@ -222,16 +223,22 @@ jq -e '(.status == "processed") and (.passed == true)' "$scratch/evaluation.json
   http://langevals:5562/langevals/exact_match/evaluate >"$scratch/langevals.json"
 jq -e 'map(.passed) == [true, false]' "$scratch/langevals.json" >/dev/null
 
-cat >"$scratch/nlp.json" <<'JSON'
-{"type":"execute_flow","payload":{"trace_id":"offline-service-smoke","origin":"workflow","inputs":[{}],"workflow":{
-  "workflow_id":"fixture","api_key":"fixture","spec_version":"1.3","name":"Offline workflow","icon":"","description":"","version":"1","template_adapter":"default","state":{},
+# The evaluator runs through NLP -> app -> LangEvals using the seeded project's key.
+jq --arg key "$smoke_key" --arg trace "$trace_id" \
+  '.payload.workflow.api_key = $key | .payload.trace_id = $trace' >"$scratch/nlp.json" <<'JSON'
+{"type":"execute_flow","payload":{"origin":"workflow","inputs":[{}],"workflow":{
+  "workflow_id":"fixture","spec_version":"1.3","name":"Offline workflow","icon":"","description":"","version":"1","template_adapter":"default","state":{},
   "nodes":[
-    {"id":"entry","type":"entry","data":{"outputs":[{"identifier":"text","type":"str"}],"dataset":{"inline":{"records":{"text":["langwatch"]}}},"entry_selection":0,"train_size":1.0,"test_size":0.0,"seed":1}},
+    {"id":"entry","type":"entry","data":{"outputs":[{"identifier":"text","type":"str"},{"identifier":"expected","type":"str"}],"dataset":{"inline":{"records":{"text":["langwatch"],"expected":["LANGWATCH"]}}},"entry_selection":0,"train_size":1.0,"test_size":0.0,"seed":1}},
     {"id":"uppercase","type":"code","data":{"parameters":[{"identifier":"code","type":"code","value":"import langwatch\nimport urllib.request\n\ndef execute(text):\n    with urllib.request.urlopen('http://app:5560/readyz', timeout=5) as response:\n        return {'answer': text.upper() if response.status == 200 else 'unavailable'}\n"}],"inputs":[{"identifier":"text","type":"str"}],"outputs":[{"identifier":"answer","type":"str"}]}},
-    {"id":"end","type":"end","data":{"inputs":[{"identifier":"answer","type":"str"}]}}
+    {"id":"match","type":"evaluator","data":{"evaluator":"langevals/exact_match","inputs":[{"identifier":"output","type":"str"},{"identifier":"expected_output","type":"str"}],"outputs":[{"identifier":"passed","type":"bool"}]}},
+    {"id":"end","type":"end","data":{"inputs":[{"identifier":"answer","type":"str"},{"identifier":"passed","type":"bool"}]}}
   ],"edges":[
     {"id":"in-text","source":"entry","sourceHandle":"outputs.text","target":"uppercase","targetHandle":"inputs.text","type":"default"},
-    {"id":"out-answer","source":"uppercase","sourceHandle":"outputs.answer","target":"end","targetHandle":"inputs.answer","type":"default"}
+    {"id":"out-answer","source":"uppercase","sourceHandle":"outputs.answer","target":"end","targetHandle":"inputs.answer","type":"default"},
+    {"id":"actual","source":"uppercase","sourceHandle":"outputs.answer","target":"match","targetHandle":"inputs.output","type":"default"},
+    {"id":"expected","source":"entry","sourceHandle":"outputs.expected","target":"match","targetHandle":"inputs.expected_output","type":"default"},
+    {"id":"matched","source":"match","sourceHandle":"outputs.passed","target":"end","targetHandle":"inputs.passed","type":"default"}
   ]
 }}}
 JSON
@@ -240,11 +247,12 @@ nlp_code=$("${compose[@]}" exec -T app curl -sS --max-time 15 -o /dev/null -w '%
   <"$scratch/nlp.json")
 [[ $nlp_code == 401 ]]
 nlp_secret=$(sed -n 's/^LANGWATCH_NLP_INTERNAL_SECRET=//p' "$SMOKE_ENV")
-"${compose[@]}" exec -T app curl -fsS --max-time 30 -H 'Content-Type: application/json' \
+"${compose[@]}" exec -T app curl -fsS --max-time 90 -H 'Content-Type: application/json' \
   -H 'X-LangWatch-Origin: workflow' -H "X-LangWatch-NLP-Secret: $nlp_secret" \
   --data-binary @- http://langwatch_nlp:5561/go/studio/execute_sync \
   <"$scratch/nlp.json" >"$scratch/nlp-response.json"
-jq -e '(.status == "success") and (.result.answer == "LANGWATCH")' "$scratch/nlp-response.json" >/dev/null
+jq -e '.status == "success" and .result.answer == "LANGWATCH" and .result.passed == true' \
+  "$scratch/nlp-response.json" >/dev/null
 
 "${compose[@]}" exec -T app node --input-type=module - \
   <"$here/private-model-smoke.mjs" >"$scratch/private-model.txt"
@@ -274,12 +282,12 @@ for name in tiktoken.list_encoding_names():
     print(name)
 PY
 
-"${compose[@]}" exec -T app node -e '
+"${compose[@]}" exec -T app node - >"$scratch/app-tokenizers.txt" <<'JS'
   const fs = require("node:fs"); const assert = require("node:assert/strict");
   for (const name of ["vocab.bpe", "encoder.json", "o200k_base.tiktoken", "cl100k_base.tiktoken", "r50k_base.tiktoken", "p50k_base.tiktoken"]) {
     assert(fs.statSync(`${process.env.TIKTOKENS_PATH}/${name}`).size > 0, name);
   }
-' >"$scratch/app-tokenizers.txt"
+JS
 
 "${compose[@]}" exec -T clickhouse clickhouse-client --password "$CLICKHOUSE_PASSWORD" --database langwatch \
   --query "SELECT version(), (SELECT max(version_id) FROM goose_db_version), count() FROM stored_spans WHERE TraceId = '$trace_id'" \
@@ -288,4 +296,4 @@ latest_migration=$(find packages/clickhouse-migrations/migrations -name '*.sql' 
 latest_version=$((10#${latest_migration%%_*}))
 awk -v version="$latest_version" '$2 == version && $3 == 2 {ok=1} END {exit !ok}' "$scratch/clickhouse.tsv"
 
-echo 'PASS: isolated Compose, API and worker ready, offline editor assets, trace ingestion/readback, evaluation, NLP code workflow, private model access and isolation, model catalogs, tokenizer caches, ClickHouse migrations, and egress blocked.'
+echo 'PASS: isolated Compose, API and worker ready, offline editor assets, trace ingestion/readback, evaluation, NLP code workflow and evaluator callback, private model access and isolation, model catalogs, tokenizer caches, ClickHouse migrations, and egress blocked.'

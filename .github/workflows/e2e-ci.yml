@@ -277,7 +277,9 @@ jobs:
           LANGWATCH_NLP_INTERNAL_SECRET="$(openssl rand -hex 32)"
           echo "::add-mask::$LANGWATCH_NLP_INTERNAL_SECRET"
           export LANGWATCH_NLP_INTERNAL_SECRET
-          SERVER_ADDR=127.0.0.1:5563 BLOCK_LOCAL_HTTP_CALLS=true ALLOWED_PROXY_HOSTS=127.0.0.1 \
+          # Evaluator nodes call the project's API through LANGWATCH_ENDPOINT.
+          LANGWATCH_ENDPOINT="$BASE_HOST" SERVER_ADDR=127.0.0.1:5563 \
+            BLOCK_LOCAL_HTTP_CALLS=true ALLOWED_PROXY_HOSTS=127.0.0.1 \
             "$RUNNER_TEMP/langwatch-service" nlpgo > "$RUNNER_TEMP/nlpgo.log" 2>&1 &
           service_pids=("$!")
           trap 'kill "${service_pids[@]}" 2>/dev/null || true' EXIT

@@ -1,7 +1,6 @@
-FROM python:3.11.6-slim
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
-# Install uv
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+FROM python:3.11.6-slim
 
 WORKDIR /usr/src/app
 
@@ -15,8 +14,11 @@ COPY services/langevals/langevals_core/ langevals_core/
 COPY services/langevals/evaluators/ evaluators/
 COPY services/langevals/notebooks/pyproject.toml notebooks/
 
-# Install dependencies (frozen from lock file, no dev deps, all extras)
-RUN uv sync --no-cache --frozen --no-dev --all-extras
+# Keep the installer out of the runtime image. Preload with the same
+# interpreter as the server so no later sync can add development groups.
+RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
+    uv sync --no-cache --frozen --no-dev --all-extras
+ENV PATH="/usr/src/app/.venv/bin:$PATH"
 
 # No outbound calls from libraries at runtime. LangEvals prices calls from
 # LangWatch's own model catalog (langevals_core/model_pricing.py), so LiteLLM
@@ -32,17 +34,15 @@ ENV CUSTOM_TIKTOKEN_CACHE_DIR=/usr/src/app/tiktoken
 ENV PYTHONDONTWRITEBYTECODE=1
 COPY modules/model-provider/contract/src/catalog/model-catalog.json modules/model-provider/contract/src/catalog/model-catalog.overlay.json model-pricing/
 # Runtime bytecode lives under /tmp/pycache. Avoid shipping a second, unused cache in site-packages.
-RUN PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -c "import tiktoken; [tiktoken.get_encoding(name) for name in tiktoken.list_encoding_names()]"
+RUN python -c "import tiktoken; [tiktoken.get_encoding(name) for name in tiktoken.list_encoding_names()]"
 
 # Copy application code
 COPY services/langevals/langevals/ langevals/
 
-# A fresh sync here would reinstall the development dependency group.
-RUN PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="." uv run --no-sync python langevals/server.py --preload
+RUN PYTHONPATH="." python langevals/server.py --preload
 
 ENV RUNNING_IN_DOCKER=true
 ENV PYTHONPYCACHEPREFIX=/tmp/pycache
-ENV PATH="/usr/src/app/.venv/bin:$PATH"
 
 # Copy remaining project files (scripts, docs, etc.)
 COPY services/langevals/scripts/ scripts/
