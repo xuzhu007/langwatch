@@ -58,6 +58,7 @@ import {
 } from "../../../../rules/trace-evaluation-mapping.rules.ts";
 import { mapEventAttrsToEvent } from "../../../../rules/trace-event-attribute-mapping.rules.ts";
 import { type EventSpanRow } from "../../../../rules/trace-event-attribute-mapping.rules.ts";
+import { traceIdSelection } from "../../rules/trace-id-selection.rules.ts";
 import { translateLegacyFilters } from "../../rules/trace-legacy-filter-conditions.rules.ts";
 import {
   type PromptStudioSpanRow,
@@ -409,7 +410,9 @@ function buildPageFilterClauses({
 
   // Explicit trace ID filter — when callers provide specific trace IDs
   const traceIdFilter =
-    traceIds && traceIds.length > 0 ? " AND ts.TraceId IN ({traceIds:Array(String)})" : "";
+    traceIds && traceIds.length > 0
+      ? ` AND ${traceIdSelection({ column: "ts.TraceId", traceIds }).sql}`
+      : "";
   return { extraFilters, traceIdFilter };
 }
 
@@ -486,7 +489,9 @@ function buildPageSharedParams({
     startDate: startDate ?? 0,
     endDate: endDate ?? nowInstant().epochMilliseconds,
     ...filterParams,
-    ...(traceIds && traceIds.length > 0 ? { traceIds } : {}),
+    ...(traceIds && traceIds.length > 0
+      ? traceIdSelection({ column: "ts.TraceId", traceIds }).params
+      : {}),
     ...(effectiveQuery
       ? {
           searchQuery: `%${effectiveQuery.replace(/[%_\\]/g, "\\$&").toLowerCase()}%`,
