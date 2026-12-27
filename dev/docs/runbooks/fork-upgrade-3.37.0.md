@@ -154,6 +154,8 @@ sha256sum langwatch-fork-3.37.0.tar.gz > SHA256SUMS
 
 将归档及校验文件带入内网，在目标机执行 `sha256sum -c SHA256SUMS` 和 `docker load -i langwatch-fork-3.37.0.tar.gz`。复用原有数据服务。新装仓库 Compose 时还需预装 `postgres:16`、`redis:alpine` 和 `langwatch/clickhouse-serverless:0.4.0` 或对应内网镜像。构建机已装齐镜像时可执行 `bash dev/scripts/upgrade-rehearsal/compose-offline-smoke.sh` 在独立项目、独立卷、无外网的网络中做合成数据验证。
 
+使用内网 Helm 仓库时，从本提交的 `charts/langwatch` 重新打包，更新本地 ClickHouse 子 Chart 依赖。Keeper 初始化容器复用 `clickhouse.image.repository` 和 `tag`，不再单独拉取公网 BusyBox。可对照仓库的 `charts/langwatch/tests/values-private-registry.yaml` 核查启用的组件、钩子和初始化容器，按实际仓库替换镜像名、版本和拉取凭据。三份应用镜像不含可选服务或 Helm 所有依赖。
+
 保留生产配置，将下列增量合入现有环境。仓库 Compose 读取根目录 `.env` 及可选的 `platform/app/.env`。单独传 `--env-file` 用于 Compose 插值，仍需确保运行时变量注入对应服务。外接数据库和 Redis 时保留生产覆盖文件，确认其中覆盖了基础 Compose 的服务地址。仅在使用纯 HTTP 入口时设置 `DISABLE_HTTPS_HEADERS=true`。按实际入口配置 `BASE_HOST` 和 `NEXTAUTH_URL`。
 
 ```dotenv
@@ -172,6 +174,7 @@ BLOCK_LOCAL_HTTP_CALLS=true
 - NLP 在 `ENVIRONMENT=production` 等部署环境强制开启出站限制。向 app、workers 和 NLP 注入同一非空 `LANGWATCH_NLP_INTERNAL_SECRET`。启用私有模型端点时按上游配置分发验证公钥，NLP 容器不应持有签名私钥。
 - **内网模型**。给 app、workers 和 NLP 的 `ALLOWED_PROXY_HOSTS` 都填入模型地址中的主机名，多个主机用逗号分隔。例如，模型地址为 `https://models.example.internal:8443/v1` 时填写 `models.example.internal`，省略协议、端口和路径。只写 `主机:端口` 可能导致保存供应商成功，随后由 NLP 发起的模型调用被拒绝。用「测试连接」确认模型网关实际返回成功。使用专用域名，在防火墙或网络策略层限制目标端口，保留 `BLOCK_LOCAL_HTTP_CALLS=true`。
 - **工作流和评测**。NLP 的 HTTP 和代码节点还支持按 `主机:端口` 放行，代码节点可访问 `LANGWATCH_ENDPOINT`。同一主机的无端口授权适用于所有端口。Compose 的 LangEvals 单独使用 `LANGEVALS_ALLOWED_PROXY_HOSTS`，只填逗号分隔的主机名。Helm 对应 `langevals.security.allowedProxyHosts`。元数据地址始终禁止。
+- **内部评测模型**。保留 Helm 的 `langevals.security.blockLocalHTTPCalls=true` 和独立白名单。需要评测的域名应在 LangEvals 另行放行，不能只配 NLP。OpenAI 兼容评测请求向 LiteLLM 传递含供应商的全名，例如 `openai/team/judge`，模型网关接收 `team/judge`。规则评测通过后，还要用启用了工具调用的实际模型验证对话评测及未授权地址拒绝。未收录的模型回退到评测器默认令牌上限，无法定价时费用为空。离线环境默认设置 `TLDEXTRACT_CACHE_TIMEOUT=0.1`，下载超时后使用随包后缀表。此设置保留已有配置，网络隔离仍依赖出站策略。
 - 使用 LangWatchQL、SQL 工作台和依赖它们的仪表板或即时评测时，需 [ClickHouse 26.8+](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse) 及匹配的受限身份、视图和授权。外接 ClickHouse 时，确认每个节点的 `custom_settings_prefixes` 包含 `custom_`。按[上游权限说明](../../../docs/self-hosting/deployment/docker-compose.mdx)由 DBA 审核创建用户、角色、命名集合以及 PostgreSQL 角色的权限。切换前用实际只读身份验证查询和项目隔离。若未使用这些功能且业务库 DDL 由 DBA 管理，给一次性任务和 workers 设置 `SKIP_LWQL_PROVISION=true`。仓库默认 ClickHouse 0.4.0 内置 25.10.2.65，验证范围为常规自托管功能。
 - `SKIP_LWQL_PROVISION=true` 或 `1` 同时跳过启动时的 LWQL 配置和 worker 每五分钟触发的自动修复，避免用日常账号执行 DDL。已由 DBA 配好的环境仍可执行项目键映射回填。此开关不跳过 Prisma、升级账本或 ClickHouse Goose 迁移。
 
@@ -225,6 +228,22 @@ compose=(docker compose --project-directory . -p "${PROJECT_NAME:?}" --env-file 
 恢复后的 `report.listed` 只统计本轮发出的成员数。异常退出时，尚未保存进度的一批可能再次发送。队列排空后按组织、用户核对有效成员和映射结果。直接查 ClickHouse 的 `event_log` 时，合并前可能读到重复的物理行，需按幂等键核对 `lw.organization.member_listed`，不要用原始行数判定业务重复。停写前已完成该步骤的实例无需重新发起这次回填。
 
 如果旧账本还需执行 `nurturing:replay-organization-members`，这一步会读取已存的成员事件，重建后台成员视图。每批最多并发写入 8 条，每条都检查并复查账号是否已擦除。预留 PostgreSQL 连接和写入容量，按最大组织的历史事件量预演。若同一组织反复超时，先排查数据库延迟、锁等待和连接池占用，再重试。上一阶段的组织内游标不适用于这一步。
+
+### 核查定时任务积压
+
+缺少历史账本的实例回填大量成员后，首轮异常检测可能超过一分钟。升级账本、事件队列与定时任务分别核查。在业务 schema 执行以下只读查询，间隔几分钟比较最早待处理时间和条数。
+
+```sql
+SELECT "processName", status, count(*) AS jobs,
+       min("createdAt") AS oldest, max("leasedUntil") AS last_lease
+FROM "ProcessManagerOutbox"
+WHERE "processName" IN ('systemMigrationPass', 'anomalyDetection')
+  AND status IN ('pending', 'dead')
+GROUP BY "processName", status
+ORDER BY "processName", status;
+```
+
+`systemMigrationPass` 是唤醒迁移的任务，`anomalyDetection` 是独立的速率检查。发现 `dead` 时核对对应时段的 worker 日志、后续调度结果和升级账本。若停机日志提示等待任务结束超时，重启后观察租约接管及积压下降。持续增长时检查 Redis 延迟、worker 负载和活跃标识数量。不要删除队列记录或手改账本来清除告警。
 
 ### 可选的旧写入者确认
 
