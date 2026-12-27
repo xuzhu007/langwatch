@@ -1,6 +1,6 @@
 import litellm
 from litellm.cost_calculator import completion_cost
-from litellm.utils import get_max_tokens
+from langevals_core.token_budget import model_max_tokens
 from litellm.files.main import ModelResponse
 from litellm.utils import trim_messages
 from pydantic import Field
@@ -55,8 +55,6 @@ class QueryResolutionEvaluator(
     def evaluate(
         self, entry: QueryResolutionEntry
     ) -> SingleEvaluationResult:
-        vendor, model = self.settings.model.split("/")
-
         content = entry.conversation or []
         conversation = ""
         counter = 0
@@ -67,14 +65,13 @@ class QueryResolutionEvaluator(
             conversation += conversation_turn
         if counter == len(content):
             return EvaluationResultSkipped(details="The conversation is empty")
-        litellm_model = model if vendor == "openai" else f"{vendor}/{model}"
+        litellm_model = self.settings.model
         prompt = f"You are an accurate Query Resolution Evaluator. Your goal is to find out if all of the user querries were resolved in the conversation with the chatbot."
 
-        max_tokens_retrieved = get_max_tokens(litellm_model)
-        if max_tokens_retrieved is None:
-            raise ValueError("Model not mapped yet, cannot retrieve max tokens.")
-        llm_max_tokens: int = int(max_tokens_retrieved)
-        max_tokens = min(self.settings.max_tokens or DEFAULT_MAX_TOKENS, llm_max_tokens)
+        max_tokens = min(
+            self.settings.max_tokens or DEFAULT_MAX_TOKENS,
+            model_max_tokens(litellm_model, default=DEFAULT_MAX_TOKENS),
+        )
         messages = [
             {
                 "role": "system",

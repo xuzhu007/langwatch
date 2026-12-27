@@ -203,6 +203,8 @@ jobs:
         run: |
           uv run pytest -x -v \
             evaluators/langevals/tests/test_llm_answer_match_threading.py \
+            evaluators/langevals/tests/test_unlisted_model.py \
+            evaluators/langevals/tests/test_sentiment.py \
             evaluators/ragas/tests/test_model_to_langchain.py \
             evaluators/ragas/tests/test_token_usage.py \
             evaluators/topic_clustering/tests/test_embedding_batches.py \
