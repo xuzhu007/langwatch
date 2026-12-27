@@ -28,9 +28,10 @@ import { mappedLegacyRead } from "./support/legacy-trace-mapping.support.ts";
 const clickHouseConfigured = testClickHouseConfigured();
 
 const tenantId = `test-updated-axis-${nanoid()}`;
-const now = Date.now();
 const SECOND = 1000;
 const ONE_DAY = 24 * 60 * 60 * 1000;
+// Even the version one day beyond the query window must predate the first page's snapshot.
+const now = Date.now() - 2 * ONE_DAY;
 
 // Distinct traces, each inserted as MULTIPLE versions (same TraceId, same
 // OccurredAt, increasing UpdatedAt) — exactly what re-ingestion / late
