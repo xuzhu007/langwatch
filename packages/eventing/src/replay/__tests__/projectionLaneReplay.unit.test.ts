@@ -259,29 +259,34 @@ function foldLane({
 
 /** A map lane appending one row per member added, in the order it writes them. */
 function mapLane({
+  name = MAP_LANE,
   rows,
   appendFailure,
+  onAppend,
 }: {
+  name?: string;
   rows: string[];
   appendFailure?: () => Error;
+  onAppend?: () => void;
 }): RegisteredMapProjection {
   const definition: MapProjectionDefinition<string, Event> = {
-    name: MAP_LANE,
+    name,
     eventTypes: ["directory.member_added"],
     map: (event) => event.id,
     store: {
       append: async (row) => {
         if (appendFailure) throw appendFailure();
         rows.push(row);
+        onAppend?.();
       },
     },
   };
   return {
-    projectionName: MAP_LANE,
+    projectionName: name,
     pipelineName: "global",
     aggregateType: "directory",
     source: "global",
-    pauseKey: `global/handler/${MAP_LANE}`,
+    pauseKey: `global/handler/${name}`,
     kind: "map",
     ...sealMapProjection(definition),
   };
@@ -342,8 +347,13 @@ function setUpTwoTenants({
 
 function setUp({
   mapAppendFailure,
+  onMapAppend,
   retention,
-}: { mapAppendFailure?: () => Error; retention?: RetentionPolicyResolver } = {}) {
+}: {
+  mapAppendFailure?: () => Error;
+  onMapAppend?: () => void;
+  retention?: RetentionPolicyResolver;
+} = {}) {
   const store = memoryRedisStore();
   const hdel = async (key: unknown, ...fields: unknown[]) => {
     const hash = store.hashes.get(String(key));
@@ -375,7 +385,9 @@ function setUp({
         writes: { count: 0 },
       }),
     ],
-    mapProjections: [mapLane({ rows: mapRows, appendFailure: mapAppendFailure })],
+    mapProjections: [
+      mapLane({ rows: mapRows, appendFailure: mapAppendFailure, onAppend: onMapAppend }),
+    ],
     stateProjections: [],
   };
   const replayer = projectionLaneReplayer({
@@ -1166,6 +1178,82 @@ describe("projectionLaneReplayer", () => {
       ).rejects.toThrow(`Replaying "${LANE}" failed in 1 batch(es): ${totalLimit}`);
 
       expect(streamed).toEqual([2]);
+    });
+  });
+
+  describe("given a worker stopping during a map replay", () => {
+    /** @scenario "A worker stop at a map replay progress update leaves no writes running" */
+    it("does not start a drain at the cancelled progress update", async () => {
+      const { log, mapRows, redis, replayer } = setUp();
+      seedLoneAggregate(log, MAP_DRAIN_ROWS);
+      const stop = new AbortController();
+      const stream = log.streamEventsForAggregates.bind(log);
+      log.streamEventsForAggregates = (input) =>
+        stream({
+          ...input,
+          onEvent: (event) => {
+            if (event.id === `event-${MAP_DRAIN_ROWS}`) stop.abort(new Error("worker stopping"));
+            return input.onEvent(event);
+          },
+        });
+
+      await expect(
+        replayer.replayLane({
+          lane: MAP_LANE,
+          since: FROM_START,
+          dryRun: false,
+          signal: stop.signal,
+        }),
+      ).rejects.toThrow("worker stopping");
+
+      expect(mapRows).toEqual([]);
+      expect(await redis.smembers(PAUSED_SET_KEY)).not.toContain(`global/handler/${MAP_LANE}`);
+    });
+
+    /** @scenario "A worker stop during a map replay write prevents the next write" */
+    it("finishes a write in flight but starts no further write", async () => {
+      const stop = new AbortController();
+      const { log, mapRows, replayer } = setUp({
+        onMapAppend: () => stop.abort(new Error("worker stopping")),
+      });
+      seedLoneAggregate(log);
+
+      await expect(
+        replayer.replayLane({
+          lane: MAP_LANE,
+          since: FROM_START,
+          dryRun: false,
+          signal: stop.signal,
+        }),
+      ).rejects.toThrow("worker stopping");
+
+      expect(mapRows).toEqual(["event-1"]);
+    });
+  });
+
+  describe("given two map projections writing the same batch", () => {
+    /** @scenario "A failed map write waits for the other projection of the same batch" */
+    it("keeps the other drain's lease until it finishes and reports the failed write", async () => {
+      const { log, redis, mapRows } = setUp();
+      seedLoneAggregate(log, MAP_DRAIN_ROWS);
+      const service = new ReplayService({
+        eventSource: log,
+        redis,
+        claims: IDLE_REPLAY_CLAIMS_INDEX,
+      });
+
+      const result = await service.replay({
+        projections: [],
+        mapProjections: [
+          mapLane({ rows: [], appendFailure: () => new Error("member write refused") }),
+          mapLane({ name: "secondMemberCopy", rows: mapRows }),
+        ],
+        tenantIds: ["tenant-1"],
+        since: FROM_START,
+      });
+
+      expect(result).toMatchObject({ batchErrors: 1, firstError: "member write refused" });
+      expect(mapRows).toEqual(log.events.map(({ id }) => id));
     });
   });
 

@@ -380,10 +380,12 @@ class FoldMapReplayRun {
    * then live folds may have run past the cutoffs, and a write would land over them.
    */
   private async assertLeaseHeld(): Promise<void> {
+    this.callbacks?.signal?.throwIfAborted();
     if (!this.leaseLost) {
       const lease = { redis: this.ctx.redis, projectionNames: this.selected.allProjectionNames };
       this.leaseLost = !(await renewReplayLease({ ...lease, runId: this.ctx.runId }));
     }
+    this.callbacks?.signal?.throwIfAborted();
     if (this.leaseLost) {
       throw new Error("The replay's lease lapsed; the batch stops before writing.");
     }
@@ -1062,35 +1064,31 @@ function buildAccumulators({
   return { foldAccumulators, mapAccumulators };
 }
 
-/**
- * Feed one event to every accumulator of its aggregate's projections,
- * returning any map drains that came due (the only awaits on the hot path).
- */
-function applyEventToProjections({
+/** Once a drain starts, keep the batch's markers until all its writes have settled. */
+function drainMapProjections({
   entry,
   accumulators,
-  event,
   mapWrites,
 }: {
   entry: AggregateEntry;
   accumulators: BatchAccumulators;
-  event: ReplayEvent;
   mapWrites: MapWrites;
-}): Promise<void>[] | undefined {
+}): Promise<void> | undefined {
+  if (!accumulators.mapAccumulators.size) return;
   let pendingDrains: Promise<void>[] | undefined;
   for (const projName of entry.projections) {
-    accumulators.foldAccumulators.get(projName)?.apply(event);
-    const mapAcc = accumulators.mapAccumulators.get(projName);
-    if (mapAcc) {
-      mapAcc.apply(event);
-      const drain = mapAcc.drainIfNeeded();
-      if (drain) {
-        mapWrites.started = true;
-        (pendingDrains ??= []).push(drain);
-      }
+    const drain = accumulators.mapAccumulators.get(projName)?.drainIfNeeded();
+    if (drain) {
+      mapWrites.started = true;
+      (pendingDrains ??= []).push(drain);
     }
   }
-  return pendingDrains;
+  if (!pendingDrains) return;
+  if (pendingDrains.length === 1) return pendingDrains[0];
+  return Promise.allSettled(pendingDrains).then((results) => {
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
+  });
 }
 
 /**
@@ -1124,12 +1122,12 @@ function makeOnEvent({
     const entry = aggregateProjectionMap.get(key);
     if (!entry) return;
 
-    const pendingDrains = applyEventToProjections({
-      entry,
-      accumulators,
-      event,
-      mapWrites,
-    });
+    // A projection or the progress callback can throw synchronously (including on abort).
+    // Finish both before starting any drain, or that write could outlive the replay's lease.
+    for (const name of entry.projections) {
+      accumulators.foldAccumulators.get(name)?.apply(event);
+      accumulators.mapAccumulators.get(name)?.apply(event);
+    }
 
     counter.eventsProcessed++;
     // Throttled progress: never once per event — each emit persists status
@@ -1138,10 +1136,7 @@ function makeOnEvent({
       emit("replay", counter.eventsProcessed);
     }
 
-    if (!pendingDrains) return;
-    return pendingDrains.length === 1
-      ? pendingDrains[0]
-      : Promise.all(pendingDrains).then(() => undefined);
+    return drainMapProjections({ entry, accumulators, mapWrites });
   };
 }
 

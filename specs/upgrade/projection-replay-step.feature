@@ -145,6 +145,26 @@ Feature: A module fills a new read model at deploy by replaying a projection lan
     And the step's saved progress still names only what completed
 
   @unit
+  Scenario: A worker stop at a map replay progress update leaves no writes running
+    Given a map lane has buffered enough rows to start a write at the next progress update
+    When the worker stops at that update
+    Then the replay ends aborted without starting the write
+    And the lane resumes live delivery
+
+  @unit
+  Scenario: A worker stop during a map replay write prevents the next write
+    Given a map lane writes each buffered row separately
+    When the worker stops during its first write
+    Then the replay ends aborted after that write and starts no other write
+
+  @unit
+  Scenario: A failed map write waits for the other projection of the same batch
+    Given two map projections start writing their buffered records together
+    When one write fails while the other is running
+    Then the replay keeps the batch protected until the other write has finished
+    And the batch reports the original failure
+
+  @unit
   Scenario: The cursor a run completes through allows for a lagging clock
     When a run completes
     Then the cursor it reports is the instant the run started less the clock-skew margin
