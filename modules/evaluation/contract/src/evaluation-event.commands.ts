@@ -164,3 +164,21 @@ export const reportEvaluationCommandDataSchema: ReportEvaluationCommandDataSchem
   reportEvaluationCommandDataSchemaDefinition;
 
 export type ReportEvaluationCommandData = z.infer<typeof reportEvaluationCommandDataSchema>;
+
+/** One millisecond between reports preserves their order across retries. */
+export function timedInReportOrder<Report extends { evaluationId: string; occurredAt: number }>({
+  reports,
+}: {
+  reports: readonly Report[];
+}): Report[] {
+  const lastReportedAt = new Map<string, number>();
+
+  return reports.map((report) => {
+    const previous = lastReportedAt.get(report.evaluationId);
+    const occurredAt =
+      previous === undefined ? report.occurredAt : Math.max(report.occurredAt, previous + 1);
+    lastReportedAt.set(report.evaluationId, occurredAt);
+
+    return { ...report, occurredAt };
+  });
+}
