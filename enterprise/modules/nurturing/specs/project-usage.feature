@@ -664,6 +664,18 @@ Feature: Per-email usage reaches Customer.io from nurturing's own project rows
     Then each listed member is a current member of their organization, and the second run adds no row
 
   @unit
+  Scenario: A large organization's member replay bounds concurrent writes
+    Given a replay batch of more than eight members of one organization
+    When the deploy writes that batch
+    Then it writes up to eight members concurrently and keeps every membership
+
+  @unit
+  Scenario: A failed member replay drains the writes it started
+    Given a replay batch of more than eight members of one organization
+    When a write fails while others are still running
+    Then the step waits for those writes and reports the failure without starting the next group
+
+  @unit
   Scenario: The deploy replay copies no member erased before the copy existed
     Given organization's and auth's logs name a member that user's log records erased
     When the deploy runs the marks steps and then the member steps, or the member is erased while they run, or a fact naming them lands live afterwards

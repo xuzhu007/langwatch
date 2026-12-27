@@ -1050,14 +1050,7 @@ export function organizationMembershipFactOf(
   }
 }
 
-/**
- * The member copy's store: one statement a fact, never a batch (no `bulkAppend`), since the
- * write's erasure check and re-check read the marks each fact meets. Each change keeps its latest
- * time, so a redelivered, late or replayed fact leaves the row as live delivery would.
- */
-const memberStore = (
-  members: Pick<NurturingOrganizationMemberRepository, "recordMembershipChange">,
-) => ({ append: (fact: NurturingMembershipFact) => members.recordMembershipChange(fact) });
+const MEMBER_WRITES_PER_GROUP = 8;
 
 /**
  * Nurturing's own copy of who belongs to which organization, from organization's member facts
@@ -1075,7 +1068,22 @@ export function nurturingOrganizationMembersMap(
         const result = organizationMembershipFactOf(event);
         return result.kind === "membership" ? result.fact : null;
       },
-      store: memberStore(members),
+      store: {
+        append: (fact) => members.recordMembershipChange(fact),
+        // One organization can fill an entire replay batch. The latest timestamp wins for each
+        // change, so writes can overlap while each keeps its own erasure check and re-check.
+        bulkAppend: async (facts) => {
+          for (let i = 0; i < facts.length; i += MEMBER_WRITES_PER_GROUP) {
+            const group = facts.slice(i, i + MEMBER_WRITES_PER_GROUP);
+            // Drain even on failure so a retry never races writes left behind by this batch.
+            const results = await Promise.allSettled(
+              group.map(async (fact) => members.recordMembershipChange(fact)),
+            );
+            const failure = results.find((result) => result.status === "rejected");
+            if (failure) throw failure.reason;
+          }
+        },
+      },
     },
   };
 }
@@ -1095,7 +1103,7 @@ export function nurturingAuthMembersMap(
         change: "joined",
         at: occurredAt,
       }),
-      store: memberStore(members),
+      store: { append: (fact) => members.recordMembershipChange(fact) },
     },
   };
 }

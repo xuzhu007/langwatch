@@ -6,8 +6,10 @@
  * of the same facts through the registered lanes is the oracle.
  * Spec: enterprise/modules/nurturing/specs/project-usage.feature
  */
+import { setImmediate } from "node:timers/promises";
+
 import { SSO_AUTO_ADDED_EVENT_TYPE } from "@langwatch/auth-contract";
-import type { ReplayEvent } from "@langwatch/eventing";
+import { createTenantId, type ReplayEvent } from "@langwatch/eventing";
 import {
   INVITE_ACCEPTED_EVENT_TYPE,
   ORGANIZATION_AGGREGATE_TYPE,
@@ -22,6 +24,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { MemoryNurturingRepositories } from "../../repositories/memory/memory.nurturing.repositories.ts";
 import type { NurturingRepositories } from "../../repositories/nurturing.repositories.ts";
+import { nurturingOrganizationMembersMap } from "../nurturing-project-usage.pipeline.ts";
 import {
   AUTH_MEMBERS_STEP,
   copiesDeploy,
@@ -170,6 +173,54 @@ describe("given organization's and auth's logs holding memberships from before t
     ]);
     expect(once.every(({ leftAt }) => leftAt === null)).toBe(true);
     expect(await membershipsOf(worker.repositories, people)).toEqual(once);
+  });
+});
+
+describe("given a replay batch from a large organization", () => {
+  const facts = Array.from({ length: 35 }, (_, index) => ({
+    organizationId: "org-1",
+    userId: `person-${index}`,
+    change: "joined" as const,
+    at: 1_000 + index,
+  }));
+  const context = { tenantId: createTenantId("org-1") };
+
+  /** @scenario "A large organization's member replay bounds concurrent writes" */
+  it("keeps every member with at most eight writes in flight", async () => {
+    const written: string[] = [];
+    let active = 0;
+    let peak = 0;
+    const { map } = nurturingOrganizationMembersMap({
+      recordMembershipChange: async ({ userId }) => {
+        peak = Math.max(peak, ++active);
+        await setImmediate();
+        written.push(userId);
+        active--;
+      },
+    });
+
+    await map.store.bulkAppend?.(facts, context);
+
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect(written.toSorted()).toEqual(facts.map(({ userId }) => userId).toSorted());
+  });
+
+  /** @scenario "A failed member replay drains the writes it started" */
+  it("waits for the other writes and stops before the next group", async () => {
+    const failure = new Error("member write failed");
+    const finished: string[] = [];
+    const { map } = nurturingOrganizationMembersMap({
+      recordMembershipChange: async ({ userId }) => {
+        if (userId === "person-0") throw failure;
+        await setImmediate();
+        finished.push(userId);
+      },
+    });
+
+    await expect(map.store.bulkAppend?.(facts, context)).rejects.toBe(failure);
+
+    expect(finished.toSorted()).toEqual(facts.slice(1, 8).map(({ userId }) => userId));
   });
 });
 
