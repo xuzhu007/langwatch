@@ -19,6 +19,7 @@ import {
   type FoldEventHandlers,
 } from "@langwatch/eventing";
 
+import { holdsLaterReport } from "../rules/evaluation-reported-again.rules.ts";
 import { type EvaluationAnalyticsData } from "./evaluation-analytics-row.projection.ts";
 
 const evaluationAnalyticsEvents = [
@@ -82,6 +83,8 @@ export class EvaluationAnalyticsFoldProjection
 
   override options: FoldProjectionOptions = {
     eventOrdering: "acceptedAt",
+    // An evaluation reported again keeps one idempotency key, and its latest result.
+    lastCopyWins: true,
     refoldOnStoreMiss: true,
     trustAbsentMiss: true,
     refoldOnOutOfOrder: false,
@@ -179,6 +182,7 @@ export class EvaluationAnalyticsFoldProjection
     event: EvaluationReportedEvent,
     state: EvaluationAnalyticsData,
   ): EvaluationAnalyticsData {
+    if (holdsLaterReport({ run: state, reportedAt: event.occurredAt })) return state;
     return {
       ...state,
       evaluationId: event.data.evaluationId,

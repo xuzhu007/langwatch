@@ -21,6 +21,8 @@ import {
   type FoldEventHandlers,
 } from "@langwatch/eventing";
 
+import { holdsLaterReport } from "../rules/evaluation-reported-again.rules.ts";
+
 /** The result columns a terminal event carries; an event written before them records none. */
 function resultColumnsOf(data: EvaluationResultColumns) {
   return {
@@ -67,7 +69,8 @@ export class EvaluationRunFoldProjection
   readonly name = "evaluationRun";
   readonly version = EVALUATION_PROJECTION_VERSIONS.STATE;
   readonly store: FoldProjectionStore<EvaluationRunData>;
-  readonly options = { eventOrdering: "acceptedAt" } as const;
+  /** An evaluation reported again keeps one idempotency key, and its latest result. */
+  readonly options = { eventOrdering: "acceptedAt", lastCopyWins: true } as const;
 
   protected readonly events = evaluationRunEvents;
 
@@ -128,7 +131,8 @@ export class EvaluationRunFoldProjection
       traceId: event.data.traceId ?? null,
       isGuardrail: event.data.isGuardrail ?? false,
       status: "scheduled",
-      scheduledAt: event.occurredAt,
+      // The first schedule keeps the run's partition (week of ScheduledAt) for good.
+      scheduledAt: state.scheduledAt ?? event.occurredAt,
     };
   }
 
@@ -177,6 +181,7 @@ export class EvaluationRunFoldProjection
     event: EvaluationReportedEvent,
     state: EvaluationRunData,
   ): EvaluationRunData {
+    if (holdsLaterReport({ run: state, reportedAt: event.occurredAt })) return state;
     return {
       ...state,
       evaluationId: event.data.evaluationId,
@@ -198,6 +203,8 @@ export class EvaluationRunFoldProjection
       costId: event.data.costId ?? null,
       evaluatorVersion: event.data.evaluatorVersion ?? null,
       ...resultColumnsOf(event.data),
+      // Derive the weekly partition from the first report when no schedule preceded it.
+      scheduledAt: state.scheduledAt ?? event.occurredAt,
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,
       nextAttemptAt: null,

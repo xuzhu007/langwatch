@@ -2567,6 +2567,9 @@ importers:
         specifier: 'catalog:'
         version: 5.10.1(supports-color@10.2.2)
     devDependencies:
+      '@langwatch/annotation-contract':
+        specifier: workspace:*
+        version: link:../../modules/annotation/contract
       '@langwatch/automation-contract':
         specifier: workspace:*
         version: link:../../modules/automation/contract
