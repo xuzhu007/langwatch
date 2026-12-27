@@ -237,7 +237,33 @@ describe("parse 未加引号的值中包含冒号", () => {
     });
   });
 
-  describe("when 当输入本身含有占位字符时", () => {
+  describe("when 查询还包含英文撇号或私用区字符时", () => {
+    /** @scenario "同一查询里的冒号和英文撇号均保留原值" */
+    it("保留两个条件的值和筛选标签的位置", () => {
+      const text = "label:team:ops AND name:Bob's";
+      const ast = parse(text);
+      expect(getFacetValues(ast, "label").include).toEqual(["team:ops"]);
+      expect(getFacetValues(ast, "name").include).toEqual(["Bob's"]);
+      expect(ast).toMatchObject({ right: { location: locationOf(text, "name:Bob's") } });
+    });
+
+    /** @scenario "同一查询里的冒号和英文撇号均保留原值" */
+    it("同一标签中的冒号和撇号序列化后可再次解析", () => {
+      const ast = parse("label:team:Bob's");
+      expect(getFacetValues(parse(serialize(ast)), "label").include).toEqual(["team:Bob's"]);
+    });
+
+    /** @scenario "同一查询里的冒号和英文撇号均保留原值" */
+    it("不把原文和转义中的私用区字符还原成标点", () => {
+      const ast = parse('label:team:Bob\'s AND label:"\uE000\\uE001\\ue002"');
+      expect(getFacetValues(ast, "label").include).toEqual(["team:Bob's", "\uE000\uE001\uE002"]);
+    });
+
+    it("解析多段标签时保留另一个条件中的转义字符", () => {
+      const ast = parse('label:team:ops AND name:"\\ue000"');
+      expect(getFacetValues(ast, "name").include).toEqual(["\uE000"]);
+    });
+
     it("原样保留该字符", () => {
       const ast = parse("label:a\uE000b") as TagToken;
       expect(ast.expression).toMatchObject({ value: "a\uE000b" });

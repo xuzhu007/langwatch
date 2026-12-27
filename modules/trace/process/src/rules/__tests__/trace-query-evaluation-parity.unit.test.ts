@@ -686,6 +686,30 @@ describe("复合否定", () => {
 });
 
 describe("未加引号的值中包含冒号", () => {
+  describe("when 同一标签同时带有冒号和英文撇号时", () => {
+    const query = "label:team:Bob's";
+    const quoted = 'label:"team:Bob\'s"';
+
+    /** @scenario "同一查询里的冒号和英文撇号均保留原值" */
+    it("生成与双引号写法相同的 ClickHouse 筛选", () => {
+      const window = { from: 0, to: 1_000 };
+      expect(translateFilterToClickHouse(query, "project-1", window)).toEqual(
+        translateFilterToClickHouse(quoted, "project-1", window),
+      );
+    });
+
+    /** @scenario "同一查询里的冒号和英文撇号均保留原值" */
+    it.each([
+      { label: "team:Bob's", match: true },
+      { label: "team:Bob:s", match: false },
+      { label: "team:Bob", match: false },
+    ])("内存筛选 $label 时匹配结果为 $match", ({ label, match }) => {
+      const trace = makeTrace({ attributes: { "langwatch.labels": JSON.stringify([label]) } });
+      expect(evaluateQueryInMemory(query, trace)).toBe(match);
+      expect(evaluateQueryInMemory(quoted, trace)).toBe(match);
+    });
+  });
+
   describe("when 当用户不加引号搜索带冒号的标签时", () => {
     /** @scenario "带冒号的未加引号值与加引号写法筛选结果一致" */
     it("与加引号写法翻译出相同的 ClickHouse 查询", () => {
