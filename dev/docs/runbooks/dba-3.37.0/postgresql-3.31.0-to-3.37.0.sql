@@ -1,8 +1,12 @@
 -- LangWatch 内网版 3.31.0 (98bc21d4f2) → 3.37.0 (上游 78598168b5)。
 -- PostgreSQL 16。停写、备份并将 search_path 的首项设置为业务 schema 后，在同一连接执行全文。
 -- psql -X -v ON_ERROR_STOP=1 -f 本文件。执行失败时回滚整个事务，先查明原因再重试。
--- 57 项原始迁移及其 Prisma 登记一次提交。成功后或连接中断且结果未知时，请先执行 verify.sql。
+-- 先执行 preflight.sql。若 live_stripe_plan_duplicates 非零，暂停并按升级手册核对订阅索引。
+-- 全文为普通 SQL。57 项迁移中第 09 项使用固定索引语句，其余沿用上游 SQL。
+-- 第 30 项含初始化数据，末尾核验结构并登记 Prisma 原文件校验和。请勿拆开提交。
+-- 成功后或连接中断且结果未知时，请先执行 verify.sql。
 BEGIN;
+SET LOCAL standard_conforming_strings = on;
 SELECT set_config('search_path', quote_ident(current_schema()) || ', pg_temp', true);
 LOCK TABLE "_prisma_migrations" IN SHARE ROW EXCLUSIVE MODE;
 
@@ -114,10 +118,36 @@ FROM (VALUES
     ('TraceErasureRequest'),
     ('TracePlanLimitRefusal')
 ) AS expected(t);
+-- 停写后锁定订阅快照。默认不排除任何订阅。如有重复，仅接受 DBA 已审核、按上游规则
+-- 预建的索引。逐项比对完整谓词，避免同名错误索引被 IF NOT EXISTS 跳过。
+LOCK TABLE "Subscription" IN SHARE MODE;
+WITH ranked AS (
+    SELECT "id", row_number() OVER (
+        PARTITION BY "organizationId" ORDER BY "createdAt" DESC, "id" DESC
+    ) AS priority
+    FROM "Subscription"
+    WHERE "status" = 'ACTIVE' AND "stripeSubscriptionId" IS NOT NULL
+      AND "plan" NOT IN ('LAUNCH', 'ACCELERATE', 'LAUNCH_ANNUAL', 'ACCELERATE_ANNUAL', 'PRO', 'GROWTH')
+), older AS (
+    -- 仅与 pg_get_indexdef 的输出比对。标准字符串中的单引号成对，反斜线保持原样。
+    SELECT count(*) AS n,
+           string_agg(chr(39) || replace("id", chr(39), repeat(chr(39), 2)) || chr(39) || '::text',
+                      ', ' ORDER BY "id") AS ids
+    FROM ranked WHERE priority > 1
+), expected AS (
+    SELECT 'btree ("organizationId") WHERE ((status = ''ACTIVE''::"SubscriptionStatus") AND ("stripeSubscriptionId" IS NOT NULL) AND (plan <> ALL (ARRAY[''LAUNCH''::"PlanTypes", ''ACCELERATE''::"PlanTypes", ''LAUNCH_ANNUAL''::"PlanTypes", ''ACCELERATE_ANNUAL''::"PlanTypes", ''PRO''::"PlanTypes", ''GROWTH''::"PlanTypes"])))' AS definition,
+           to_regclass(format('%I.%I', current_schema(), 'Subscription_one_live_stripe_plan_key')) AS idx
+)
 INSERT INTO lw337_check
-SELECT 'Prebuilt subscription index uses the standard predicate',
-       split_part(pg_get_indexdef(indexrelid), ' USING ', 2) = 'btree ("organizationId") WHERE ((status = ''ACTIVE''::"SubscriptionStatus") AND ("stripeSubscriptionId" IS NOT NULL) AND (plan <> ALL (ARRAY[''LAUNCH''::"PlanTypes", ''ACCELERATE''::"PlanTypes", ''LAUNCH_ANNUAL''::"PlanTypes", ''ACCELERATE_ANNUAL''::"PlanTypes", ''PRO''::"PlanTypes", ''GROWTH''::"PlanTypes"])))'
-FROM pg_index WHERE indexrelid = to_regclass(format('%I.%I', current_schema(), 'Subscription_one_live_stripe_plan_key'));
+SELECT 'Review live_stripe_plan_duplicates and Subscription_one_live_stripe_plan_key before migration',
+       CASE WHEN idx IS NULL THEN n = 0
+            ELSE split_part(pg_get_indexdef(idx), ' USING ', 2) =
+                 CASE n WHEN 0 THEN definition
+                        WHEN 1 THEN left(definition, -1) || ' AND (id <> ' || ids || '))'
+                        ELSE left(definition, -1) || ' AND (id <> ALL (ARRAY[' || ids || '])))'
+                 END
+       END
+FROM expected CROSS JOIN older;
 
 -- 01/57 · 3.32.0 · 20261126180000_dashboard_sidebar_order
 -- IRREVERSIBLE: creates the "DashboardSidebarOrder" table, holding members' saved sidebar orders.
@@ -316,55 +346,12 @@ ADD COLUMN IF NOT EXISTS "copyGrant" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
 ALTER TABLE "RetentionApplyStatus" ADD COLUMN IF NOT EXISTS "shortenedAtByCategory" JSONB;
 
 -- 09/57 · 3.32.0 · 20261127180500_subscription_one_live_stripe_plan
--- One live Stripe-backed plan per organization: two checkouts paid at once, or a reactivation
--- beside a live plan, cannot both land. Tiered plans are left out: a paid seat checkout is
--- activated before it retires the tiered plan it replaces. An organization that already holds
--- several keeps its newest inside the index; the older ones are named in the predicate so the
--- build never fails, and the billing duplicate-subscriptions report lists them for ops. They are
--- never cancelled here: each is a customer's Stripe subscription, which support resolves. Until
--- then billing's own live-plan check still refuses a new plan beside one, and once resolved ops
--- rebuild the index with the plain predicate below.
---
--- ops pre-build: run the query below; with no rows, build
---   CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "Subscription_one_live_stripe_plan_key" ON "Subscription" ("organizationId") WHERE "status" = 'ACTIVE' AND "stripeSubscriptionId" IS NOT NULL AND "plan" NOT IN ('LAUNCH', 'ACCELERATE', 'LAUNCH_ANNUAL', 'ACCELERATE_ANNUAL', 'PRO', 'GROWTH');
--- and with rows, append AND "id" NOT IN (<those ids>) to that predicate:
---   SELECT "id" FROM (SELECT "id", row_number() OVER (PARTITION BY "organizationId" ORDER BY "createdAt" DESC, "id" DESC) AS "rank" FROM "Subscription" WHERE "status" = 'ACTIVE' AND "stripeSubscriptionId" IS NOT NULL AND "plan" NOT IN ('LAUNCH', 'ACCELERATE', 'LAUNCH_ANNUAL', 'ACCELERATE_ANNUAL', 'PRO', 'GROWTH')) AS "ranked" WHERE "rank" > 1;
--- A failed concurrent build leaves an invalid index under this name that IF NOT EXISTS skips:
--- check pg_index.indisvalid and DROP INDEX CONCURRENTLY before retrying.
-DO $$
-DECLARE
-  older_duplicates TEXT;
-BEGIN
-  SELECT string_agg(quote_literal("id"), ', ' ORDER BY "id")
-    INTO older_duplicates
-    FROM (
-      SELECT "id",
-             row_number() OVER (
-               PARTITION BY "organizationId" ORDER BY "createdAt" DESC, "id" DESC
-             ) AS "rank"
-        FROM "Subscription"
-       WHERE "status" = 'ACTIVE'
-         AND "stripeSubscriptionId" IS NOT NULL
-         AND "plan" NOT IN ('LAUNCH', 'ACCELERATE', 'LAUNCH_ANNUAL', 'ACCELERATE_ANNUAL', 'PRO', 'GROWTH')
-    ) AS "ranked"
-   WHERE "rank" > 1;
-
-  IF older_duplicates IS NOT NULL THEN
-    RAISE WARNING 'Subscription_one_live_stripe_plan_key leaves out older duplicate live plans for support to resolve: %', older_duplicates;
-  END IF;
-
-  EXECUTE format(
-    'CREATE UNIQUE INDEX IF NOT EXISTS %I ON "Subscription" ("organizationId") '
-      || 'WHERE "status" = %L AND "stripeSubscriptionId" IS NOT NULL '
-      || 'AND "plan" NOT IN (''LAUNCH'', ''ACCELERATE'', ''LAUNCH_ANNUAL'', ''ACCELERATE_ANNUAL'', ''PRO'', ''GROWTH'')%s',
-    'Subscription_one_live_stripe_plan_key',
-    'ACTIVE',
-    CASE
-      WHEN older_duplicates IS NULL THEN ''
-      ELSE format(' AND "id" NOT IN (%s)', older_duplicates)
-    END
-  );
-END $$;
+-- 仅约束有效且关联 Stripe 的非分级订阅。已审核的预建索引在文件开头核对。
+CREATE UNIQUE INDEX IF NOT EXISTS "Subscription_one_live_stripe_plan_key"
+    ON "Subscription" ("organizationId")
+    WHERE "status" = 'ACTIVE'
+      AND "stripeSubscriptionId" IS NOT NULL
+      AND "plan" NOT IN ('LAUNCH', 'ACCELERATE', 'LAUNCH_ANNUAL', 'ACCELERATE_ANNUAL', 'PRO', 'GROWTH');
 
 -- 10/57 · 3.32.0 · 20261127181000_organization_user_role_version
 -- A role change waiting on a seat payment applies only while the member's role version holds.

@@ -15,7 +15,7 @@
 
 - **不可逆的数据清理**。后台步骤 `identity:clear-stored-oauth-tokens` 清空 `Account` 和 `AccountCredential` 中已存储的 OAuth access、refresh 和 ID token。依赖这些值的外部程序应先完成调整。仅切回旧镜像无法恢复这些值。
 - **队列与密钥**。在 3.31 上暂停入口和定时写入并排空旧队列，确认旧 app、workers 全部退出。保留原有 `CREDENTIALS_SECRET`、`API_KEY_PEPPER`（如已设置）、登录、网关及内部服务密钥。保持对象存储路径、卷、桶和区域不变，备份同一时点的 PostgreSQL、每个 ClickHouse 路由、Redis、对象存储和配置。在备份还原环境先演练并测量锁等待和运行时间。
-- **数据库锁**。57 项 PostgreSQL 迁移新增 22 张表，扩展既有表并增加索引和枚举值。包含 `PlusAddressDomain` 的初始数据及 Prisma 登记。普通建索引会阻塞写入，重点评估 `Session`、`Subscription`、`Project` 和 `GatewayRealtimeSession`。有重复有效订阅时，上游保留旧行并告警，需单独处理。需要并发预建索引时按原迁移注释在事务外操作，先核对前置列、重复数据与索引有效性。
+- **数据库锁**。57 项 PostgreSQL 迁移新增 22 张表，扩展既有表并增加索引和枚举值。包含 `PlusAddressDomain` 的初始数据及 Prisma 登记。普通建索引会阻塞写入，重点评估 `Session`、`Subscription`、`Project` 和 `GatewayRealtimeSession`。如有重复有效订阅，先由 DBA 与业务方核对，见下文。需要并发预建索引时按原迁移注释在事务外操作，先核对前置列、重复数据与索引有效性。
 - **ClickHouse**。新建 `eval_results`、`trace_removals`、`coding_agent_session_declarations` 和一个物化视图，并给三张原表加列。评测结果和会话声明带保留期 TTL。沿用 fork 的单节点 Atomic 兼容和 Replicated 集群分支。
 
 ## 本次合并保留了哪些定制
@@ -60,7 +60,9 @@ PGOPTIONS='-c search_path=mydb -c default_transaction_read_only=on' \
 
 - `prisma_completed` 的 3.31 基线为 473，`prisma_unfinished` 应为 0。两项 `oauth_*` 按表统计将被清理的行数，同一账号可能出现在两表中。
 - `pii_*` 覆盖未归档评测器、已启用监控及未归档网关护栏。另排查直接 API 调用、工作流和外部配置。若有依赖且专用模型未就绪，先解决再切换。
-- `index_source_*` 是本次在既有表建索引涉及的表大小，单位为字节。若 `live_stripe_plan_duplicates` 非零，新建部分唯一索引会排除较旧的重复订阅，需核查数据。盘点不执行修复。
+- `index_source_*` 是本次在既有表建索引涉及的表大小，单位为字节。若 `live_stripe_plan_duplicates` 非零，暂停执行，按下文核对。盘点不执行修复。
+
+**DBA 只需执行一份增量文件**。语句可逐条审核，无存储过程、匿名代码块、动态执行或 psql 元命令。仓库的 Prisma 原始迁移保留上游版本，勿与本工单混跑。
 
 [下载增量 SQL](dba-3.37.0/postgresql-3.31.0-to-3.37.0.sql) 和[只读验收 SQL](dba-3.37.0/verify.sql)。确认部署对应的数据库和业务 schema。示例使用仓库默认的 `mydb`，连接采用 DBA 的 psql 配置。停写后以对象所有者或等效迁移角色在一个会话执行完整增量文件，该角色还需能建临时表。
 
@@ -72,7 +74,28 @@ PGOPTIONS='-c search_path=mydb -c default_transaction_read_only=on' \
   psql -X -v ON_ERROR_STOP=1 -f "$dba/verify.sql"
 ```
 
-脚本检查 473 条已完成且未回滚的迁移、3.31 的两项校验和及未完成记录，在同一事务执行原始 SQL、核验并登记全部 57 项迁移的 SHA-256。失败会回滚。连接中断时先查验收结果，成功后重复执行会被基线检查拒绝。验收首行确认库名和 schema，随后 189 行 `ok` 必须全为 `t`。业务角色需继承新对象相应读写权限。
+脚本检查 473 条已完成且未回滚的迁移、3.31 的两项校验和及未完成记录，在同一事务执行 57 项迁移、核验结构并登记 Prisma 原文件的 SHA-256。除第 09 项改用固定建索引语句外，其余 56 项沿用上游 SQL。第 30 项写入 `PlusAddressDomain` 初始数据，末尾写入 `_prisma_migrations`，两处都不能省略。失败会回滚。连接中断时先查验收结果，成功后重复执行会被基线检查拒绝。验收首行确认库名和 schema，随后 189 行 `ok` 必须全为 `t`。业务角色需继承新对象相应读写权限。
+
+### 仅在重复有效订阅非零时处理
+
+第 09 项只约束关联了 Stripe 的有效非分级订阅。没有重复时直接执行完整工单。有重复时，工单默认在首条业务 DDL 前中止，保留所有订阅。不要为通过检查而删除、取消订阅或修改迁移记录。
+
+如需沿用[上游第 09 项](../../../packages/prisma-client/prisma/migrations/20261127180500_subscription_one_live_stripe_plan/migration.sql)的例外规则，停写后由 DBA 在业务 schema 只读查询。每个组织按创建时间、ID 倒序保留最新一行受唯一约束，输出只包含其余旧行的带引号 ID。结果仅供内部核对。
+
+```sql
+WITH ranked AS (
+    SELECT "id", row_number() OVER (
+        PARTITION BY "organizationId" ORDER BY "createdAt" DESC, "id" DESC
+    ) AS priority
+    FROM "Subscription"
+    WHERE "status" = 'ACTIVE' AND "stripeSubscriptionId" IS NOT NULL
+      AND "plan" NOT IN ('LAUNCH', 'ACCELERATE', 'LAUNCH_ANNUAL', 'ACCELERATE_ANNUAL', 'PRO', 'GROWTH')
+)
+SELECT count(*) AS older_rows, string_agg(quote_literal("id"), ', ' ORDER BY "id") AS older_ids
+FROM ranked WHERE priority > 1;
+```
+
+业务方确认例外清单后，DBA 复制增量文件第 09 项的 `CREATE UNIQUE INDEX`，仅在这份副本的分号前追加 `AND "id" NOT IN (…)`，用完整的 `older_ids` 结果替换省略号，单独预建并复核索引。然后保持停写，原样执行完整增量文件。脚本会核对预建索引的完整条件与旧行清单，再检查索引有效性。预建索引独立提交，工单失败时它仍存在，重试前须复核。订阅冲突由业务方后续处理。
 
 ### 区分升级身份和运行身份
 
@@ -175,8 +198,22 @@ BLOCK_LOCAL_HTTP_CALLS=true
 - **内网模型**。给 app、workers 和 NLP 的 `ALLOWED_PROXY_HOSTS` 都填入模型地址中的主机名，多个主机用逗号分隔。例如，模型地址为 `https://models.example.internal:8443/v1` 时填写 `models.example.internal`，省略协议、端口和路径。只写 `主机:端口` 可能导致保存供应商成功，随后由 NLP 发起的模型调用被拒绝。用「测试连接」确认模型网关实际返回成功。使用专用域名，在防火墙或网络策略层限制目标端口，保留 `BLOCK_LOCAL_HTTP_CALLS=true`。
 - **工作流和评测**。NLP 的 HTTP 和代码节点还支持按 `主机:端口` 放行，代码节点可访问 `LANGWATCH_ENDPOINT`。同一主机的无端口授权适用于所有端口。Compose 的 LangEvals 单独使用 `LANGEVALS_ALLOWED_PROXY_HOSTS`，只填逗号分隔的主机名。Helm 对应 `langevals.security.allowedProxyHosts`。元数据地址始终禁止。
 - **内部评测模型**。保留 Helm 的 `langevals.security.blockLocalHTTPCalls=true` 和独立白名单。需要评测的域名应在 LangEvals 另行放行，不能只配 NLP。OpenAI 兼容评测请求向 LiteLLM 传递含供应商的全名，例如 `openai/team/judge`，模型网关接收 `team/judge`。规则评测通过后，还要用启用了工具调用的实际模型验证对话评测及未授权地址拒绝。未收录的模型回退到评测器默认令牌上限，无法定价时费用为空。离线环境默认设置 `TLDEXTRACT_CACHE_TIMEOUT=0.1`，下载超时后使用随包后缀表。此设置保留已有配置，网络隔离仍依赖出站策略。
-- 使用 LangWatchQL、SQL 工作台和依赖它们的仪表板或即时评测时，需 [ClickHouse 26.8+](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse) 及匹配的受限身份、视图和授权。外接 ClickHouse 时，确认每个节点的 `custom_settings_prefixes` 包含 `custom_`。按[上游权限说明](../../../docs/self-hosting/deployment/docker-compose.mdx)由 DBA 审核创建用户、角色、命名集合以及 PostgreSQL 角色的权限。切换前用实际只读身份验证查询和项目隔离。若未使用这些功能且业务库 DDL 由 DBA 管理，给一次性任务和 workers 设置 `SKIP_LWQL_PROVISION=true`。仓库默认 ClickHouse 0.4.0 内置 25.10.2.65，验证范围为常规自托管功能。
+- 使用 LangWatchQL、SQL 工作台和依赖它们的仪表板或即时评测时，需 [ClickHouse 26.8+](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse) 及匹配的受限身份、视图和授权。外接 ClickHouse 时，确认每个节点的 `custom_settings_prefixes` 包含 `custom_`。按[上游权限说明](../../../docs/self-hosting/deployment/docker-compose.mdx)由 DBA 审核创建用户、角色、命名集合以及 PostgreSQL 角色的权限。切换前用实际只读身份验证查询和项目隔离。[自托管默认开放已发布功能](../../../docs/self-hosting/deployment/kubernetes-helm.mdx)，先确认业务是否依赖这些查询。若未使用这些功能且业务库 DDL 由 DBA 管理，给一次性任务和 workers 设置 `SKIP_LWQL_PROVISION=true`。仓库默认 ClickHouse 0.4.0 内置 25.10.2.65，验证范围为常规自托管功能。
 - `SKIP_LWQL_PROVISION=true` 或 `1` 同时跳过启动时的 LWQL 配置和 worker 每五分钟触发的自动修复，避免用日常账号执行 DDL。已由 DBA 配好的环境仍可执行项目键映射回填。此开关不跳过 Prisma、升级账本或 ClickHouse Goose 迁移。
+
+### ClickHouse 镜像选择
+
+应用升级不强制切换到 `langwatch/clickhouse-serverless:0.7.0`。先在每条路由的各个节点执行 `SELECT version();`，并核对实际镜像和功能。`0.x` 是 LangWatch 镜像版本，`25.x`、`26.x` 是 ClickHouse 内核版本。
+
+| 当前部署                                                       | 3.37.0 的选择                                                                                                                                                                                             |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [仓库 Compose](../../../infra/compose.yml)                     | 默认 `langwatch/clickhouse-serverless:0.4.0`，内核 `25.10.2.65`。仅用常规采集、查询时可沿用。启用 LangWatchQL 相关功能前需要升级内核并配置权限。                                                          |
+| [Helm 托管](../../../charts/clickhouse-serverless/values.yaml) | 子 Chart 默认镜像从 3.31.0 的 `0.5.0` 更新到 `0.6.0`，两者的内核均为 `26.8.36.3`，满足 LangWatchQL 的版本条件。                                                                                           |
+| 内网外接 ClickHouse                                            | [上游支持 25.8 及以上](../../../docs/self-hosting/deployment/kubernetes-helm.mdx#external-clickhouse)。LangWatchQL 要求 26.8 及以上。能执行全部迁移且权限、隔离和查询校验通过时，可以继续使用现有发行版。 |
+
+[官方镜像 0.7.0](https://github.com/langwatch/langwatch/releases/tag/clickhouse-serverless-image%40v0.7.0) 与 `0.6.0` 内核相同，默认 `async_insert_busy_timeout_ms` 从 1000 降至 200，修复了冷存储启用时新数据优先写热盘的问题。新增的 `CLICKHOUSE_SQL_ACCESS_STORAGE` 默认关闭，不随本工单开启。需要这些改进时，单独在备份还原出的数据卷上验证写入延迟、合并压力、权限和重启，按固定版本与摘要同步至内网。回退内核时恢复原版一致性快照，避免用旧内核直接打开已升级的生产数据目录。
+
+无论是否换镜像，仍需对共享库及各私有路由执行 Goose `00136–00144`，逐库通过 [72 项验收](dba-3.37.0/clickhouse-verify.sql)。
 
 ### ClickHouse 并发与回填
 
@@ -249,7 +286,7 @@ ORDER BY "processName", status;
 
 已有 3.31 账本通常无需人工确认。若旧实例首次补录账本，或账本记录过回滚到不支持写入者登记的版本，部分后台任务会额外等待 30 分钟。优先等待宽限期结束，此时无需额外建表。
 
-若必须提前确认，先由 DBA 在一次性升级后用账本属主执行[可选建表 SQL](dba-3.37.0/roster-override.sql)。按实际角色调整文件末尾的授权示例，确保运行身份在表创建时就能读取，再复查 `privileges.sql`。脚本不写确认记录，独立于 57 项业务迁移。两个命令 `upgrade old-writers-gone` 和 `upgrade pre-roster-rollback` 即使已建表也会执行幂等 DDL，只能由 DBA 使用一次性升级身份运行。后者只用于实际回滚到不支持写入者登记的版本，会重新打开部分迁移，正常发版不要执行。
+若必须提前确认，先由 DBA 在一次性升级后用账本属主执行[可选建表 SQL](dba-3.37.0/roster-override.sql)。该文件也只使用普通 SQL，需要临时表权限。按实际角色调整文件末尾的授权示例，确保运行身份在表创建时就能读取，再复查 `privileges.sql`。脚本不写确认记录，独立于 57 项业务迁移。两个命令 `upgrade old-writers-gone` 和 `upgrade pre-roster-rollback` 即使已建表也会执行幂等 DDL，只能由 DBA 使用一次性升级身份运行。后者只用于实际回滚到不支持写入者登记的版本，会重新打开部分迁移，正常发版不要执行。
 
 下面的命令假设 DBA 已接入目标库，并在工单副本中核对了业务 schema 和角色。将 `mydb` 替换为实际值。
 
