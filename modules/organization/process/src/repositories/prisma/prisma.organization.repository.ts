@@ -25,12 +25,14 @@ import {
   type DocsPlaygroundPolicy,
   type OrganizationCurrency,
   ORGANIZATION_KIND,
+  readDirectorySeat,
 } from "@langwatch/organization-contract";
 import { skipTenantCheck } from "@langwatch/prisma-client";
 import { Prisma, type PrismaClient, type Team } from "@langwatch/prisma-client/generated";
 import { fromDate, toDate, type Instant } from "@langwatch/time";
 
 import {
+  MEMBER_LISTING_BATCH_SIZE,
   OrganizationRepository,
   type OrganizationSettingsCipher,
   type PersonalWorkspaceFeatureProject,
@@ -146,33 +148,65 @@ export class PrismaOrganizationRepository extends OrganizationRepository {
 
   async findActiveMemberPage({
     afterId,
+    afterUserId,
     limit,
   }: {
     afterId: string | null;
+    afterUserId?: string;
     limit: number;
   }): Promise<OrganizationActiveMemberPage> {
+    const resume =
+      afterId !== null && afterUserId !== void 0
+        ? { organizationId: afterId, userId: afterUserId }
+        : void 0;
+    const afterPage = afterId === null ? {} : { id: { gt: afterId } };
     const organizations = await this.database.organization.findMany({
       select: { id: true },
       orderBy: { id: "asc" },
-      ...(afterId === null ? {} : { where: { id: { gt: afterId } } }),
+      where: resume ? { id: { gte: resume.organizationId } } : afterPage,
       take: limit,
     });
     const ids = organizations.map(({ id }) => id);
-    if (ids.length === 0) return { lastOrganizationId: null, organizations: 0, members: [] };
-    const members = await this.database.organizationUser.findMany({
-      where: { organizationId: { in: ids }, disabledAt: null, user: { deactivatedAt: null } },
-      select: { organizationId: true, userId: true, createdAt: true },
-      orderBy: [{ organizationId: "asc" }, { userId: "asc" }],
-    });
     return {
       lastOrganizationId: ids.at(-1) ?? null,
       organizations: ids.length,
-      members: members.map(({ organizationId, userId, createdAt }) => ({
+      memberBatches: this.activeMemberBatches(ids, resume),
+    };
+  }
+
+  private async *activeMemberBatches(
+    ids: string[],
+    resume?: { organizationId: string; userId: string },
+  ) {
+    if (ids.length === 0) return;
+    let after = resume;
+    do {
+      // Compare the keys directly: a member may leave between batches.
+      const members = await this.database.organizationUser.findMany({
+        where: {
+          organizationId: { in: ids },
+          disabledAt: null,
+          user: { deactivatedAt: null },
+          ...(after && {
+            OR: [
+              { organizationId: { gt: after.organizationId } },
+              { organizationId: after.organizationId, userId: { gt: after.userId } },
+            ],
+          }),
+        },
+        select: { organizationId: true, userId: true, createdAt: true },
+        orderBy: [{ organizationId: "asc" }, { userId: "asc" }],
+        take: MEMBER_LISTING_BATCH_SIZE,
+      });
+      const last = members.at(-1);
+      if (!last) return;
+      yield members.map(({ organizationId, userId, createdAt }) => ({
         organizationId,
         userId,
         joinedAt: fromDate(createdAt),
-      })),
-    };
+      }));
+      after = members.length === MEMBER_LISTING_BATCH_SIZE ? last : undefined;
+    } while (after);
   }
 
   async countUsage({
@@ -392,6 +426,39 @@ export class PrismaOrganizationRepository extends OrganizationRepository {
     `;
   }
 
+  async isPiiRedactionModelAccepted({
+    organizationId,
+  }: {
+    organizationId: string;
+  }): Promise<boolean> {
+    const row = await this.database.organization.findUnique({
+      where: { id: organizationId },
+      select: { piiRedactionModelAcceptedAt: true },
+    });
+    return !!row?.piiRedactionModelAcceptedAt;
+  }
+
+  async recordPiiRedactionModelAcceptance(input: {
+    organizationId: string;
+    userId: string;
+    at: Instant;
+  }): Promise<void> {
+    // As the Instant Evals consent: a second admin parked on the row lock re-checks the
+    // condition and keeps the first record.
+    await this.database.$executeRaw`
+      ${skipTenantCheck({
+        // An organization is addressed by its own primary key.
+        SKIP_TENANT_CHECK: true,
+      })}
+      UPDATE "Organization"
+         SET "piiRedactionModelAcceptedAt" = ${toDate(input.at)},
+             "piiRedactionModelAcceptedByUserId" = ${input.userId},
+             "updatedAt" = now()
+       WHERE "id" = ${input.organizationId}
+         AND "piiRedactionModelAcceptedAt" IS NULL
+    `;
+  }
+
   async recordPrivateDataplaneSeen(input: {
     organizationId: string;
     clickhouseLabel: string | null;
@@ -506,6 +573,7 @@ export class PrismaOrganizationRepository extends OrganizationRepository {
         presenceEnabled: true,
         traceSharingEnabled: true,
         primaryIntent: true,
+        directorySeat: true,
         s3Endpoint: true,
         s3AccessKeyId: true,
         s3Bucket: true,
@@ -517,6 +585,7 @@ export class PrismaOrganizationRepository extends OrganizationRepository {
 
     return {
       ...stored,
+      directorySeat: readDirectorySeat(stored.directorySeat),
       s3Endpoint: stored.s3Endpoint ? this.cipher.decrypt(stored.s3Endpoint) : null,
       s3AccessKeyId: stored.s3AccessKeyId ? this.cipher.decrypt(stored.s3AccessKeyId) : null,
     };
@@ -535,6 +604,7 @@ export class PrismaOrganizationRepository extends OrganizationRepository {
           ? { traceSharingEnabled: input.traceSharingEnabled }
           : {}),
         ...(input.primaryIntent !== undefined ? { primaryIntent: input.primaryIntent } : {}),
+        ...(input.directorySeat !== undefined ? { directorySeat: input.directorySeat } : {}),
         ...(input.s3Endpoint !== undefined
           ? { s3Endpoint: this.#sealOrNull(input.s3Endpoint) }
           : {}),
@@ -836,6 +906,15 @@ export class PrismaOrganizationRepository extends OrganizationRepository {
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: input.limit,
     });
+  }
+
+  async findLiveProjectOrganizationIds(input: { slug: string }): Promise<string[]> {
+    const projects = await this.database.project.findMany({
+      where: { slug: input.slug, archivedAt: null },
+      select: { team: { select: { organizationId: true } } },
+      take: 1,
+    });
+    return projects.map(({ team }) => team.organizationId);
   }
 
   async appendPersonalWorkspaceFeaturesAudit(input: {

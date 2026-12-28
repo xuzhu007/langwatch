@@ -6,13 +6,14 @@
  * @see specs/traces-v2/trace-table.feature
  */
 import { renderWithDesignSystem } from "@langwatch/design-system/testing";
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useExplorerStore } from "../../../../../../../../behavior/explorer.store.ts";
 import type { TraceListItem } from "../../../../../../../../behavior/explorer/types/trace.ts";
+import { useTimeFormatStore } from "../../../../../../../../features/explorer/behavior/time-format.store.ts";
 import { formatISOTimestamp } from "../../../../../../../../model/display-formatters.ts";
 import { useDensityTokens } from "../../../../../hooks/use-density-tokens.ts";
 import { buildTracePlaceholderRows } from "../../../../skeleton-placeholders.ts";
@@ -65,7 +66,10 @@ beforeEach(() => {
   useExplorerStore.getState().clearAll();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useTimeFormatStore.setState({ format: "relative" });
+});
 
 describe("hovering a time cell", () => {
   /** @scenario "Hovering a time cell shows a read-only breakdown" */
@@ -76,7 +80,7 @@ describe("hovering a time cell", () => {
     await userEvent.hover(screen.getByText("2m"));
 
     const card = (await screen.findByText("Local")).closest("[data-part='content']") as HTMLElement;
-    expect(card).not.toBeNull();
+    await waitFor(() => expect(card).toBeVisible());
     for (const label of ["Local", "UTC", "ISO"]) {
       expect(within(card).getAllByText(label).length).toBeGreaterThan(0);
     }
@@ -85,6 +89,23 @@ describe("hovering a time cell", () => {
     expect(within(card).queryAllByRole("button")).toHaveLength(0);
     expect(within(card).queryAllByRole("radio")).toHaveLength(0);
     expect(within(card).queryAllByRole("menuitem")).toHaveLength(0);
+  });
+
+  /** @scenario "Hovering a time cell shows a read-only breakdown" */
+  it("shows the UTC equivalent when hovering a local ISO timestamp", async () => {
+    useTimeFormatStore.setState({ format: "iso" });
+    const timestamp = Date.UTC(2026, 9, 14, 3, 0, 0, 123);
+    renderWithDesignSystem(<Cell def={TimeCell} item={row({ timestamp })} />);
+
+    await userEvent.hover(
+      within(screen.getByRole("cell")).getByText(formatISOTimestamp(timestamp)),
+    );
+
+    await waitFor(() => {
+      for (const value of screen.getAllByText("2026-10-14 03:00:00 UTC")) {
+        expect(value).toBeVisible();
+      }
+    });
   });
 });
 

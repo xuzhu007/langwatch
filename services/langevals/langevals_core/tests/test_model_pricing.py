@@ -3,6 +3,7 @@ downloads LiteLLM's price list. No API keys and no network."""
 
 import json
 import os
+import socket
 import subprocess
 import sys
 
@@ -111,6 +112,45 @@ class TestRegisterLangwatchModelPricing:
         assert completion == pricing["outputCostPerToken"] * 1000
 
 
+    def test_maps_long_context_tiers_to_litellm_threshold_keys(self):
+        cost_map = to_litellm_cost_map(
+            {
+                "anthropic/claude-haiku-5-5": model(
+                    "anthropic/claude-haiku-5-5",
+                    1e-7,
+                    5e-7,
+                    tiers=[
+                        {
+                            "promptTokensAbove": 100000,
+                            "inputCostPerToken": 5e-7,
+                            "outputCostPerToken": 2.5e-6,
+                            "inputCacheReadPerToken": 5e-8,
+                        }
+                    ],
+                )
+            }
+        )
+
+        entry = cost_map["anthropic/claude-haiku-5-5"]
+        assert entry["input_cost_per_token_above_100000_tokens"] == 5e-7
+        assert entry["output_cost_per_token_above_100000_tokens"] == 2.5e-6
+        assert entry["cache_read_input_token_cost_above_100000_tokens"] == 5e-8
+
+    def test_the_app_catalog_prices_a_long_haiku_prompt_at_its_tier(self, monkeypatch):
+        monkeypatch.delenv(PRICING_DIR_ENV, raising=False)
+        assert register_langwatch_model_pricing() > 100
+
+        short, _ = cost_per_token(
+            model="anthropic/claude-haiku-5-5", prompt_tokens=100000, completion_tokens=0
+        )
+        long, _ = cost_per_token(
+            model="anthropic/claude-haiku-5-5", prompt_tokens=150000, completion_tokens=0
+        )
+
+        assert short == 100000 * 1e-7
+        assert long == 150000 * 5e-7
+
+
 class TestOfflineDefaults:
     def run(self, env):
         code = (
@@ -142,3 +182,42 @@ class TestOfflineDefaults:
 
         assert default == "true"
         assert self.run({"RAGAS_DO_NOT_TRACK": "false"})[1] == "false"
+
+    # @scenario "LangEvals does not wait for the public suffix list"
+    def test_does_not_wait_for_the_public_suffix_list(self):
+        env = {k: v for k, v in os.environ.items() if k != "TLDEXTRACT_CACHE_TIMEOUT"}
+        code = (
+            "import os, langevals_core.offline_defaults;"
+            "print(os.environ['TLDEXTRACT_CACHE_TIMEOUT'])"
+        )
+
+        def timeout(extra):
+            return subprocess.run(
+                [sys.executable, "-c", code],
+                env={**env, **extra},
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+
+        assert float(timeout({})) <= 0.5
+        assert timeout({"TLDEXTRACT_CACHE_TIMEOUT": "3"}) == "3"
+
+        # A server that accepts the connection and never answers, as a blocked
+        # network that drops packets does. Without the default this lookup hangs.
+        with socket.create_server(("127.0.0.1", 0)) as silent:
+            lookup = (
+                "import langevals_core.offline_defaults, tldextract;"
+                "extract = tldextract.TLDExtract(cache_dir=None, suffix_list_urls=["
+                f"'http://127.0.0.1:{silent.getsockname()[1]}/list']);"
+                "print(extract('mail.example.co.uk').suffix)"
+            )
+            answer = subprocess.run(
+                [sys.executable, "-c", lookup],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=30,
+            )
+        assert answer.stdout.strip() == "co.uk"

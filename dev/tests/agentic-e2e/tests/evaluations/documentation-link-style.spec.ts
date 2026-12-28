@@ -1,5 +1,6 @@
-import { getProjectSlug } from "../helpers";
-import { expect, test, type Page } from "../test.ts";
+import { expect, test } from "../front-door/fixtures";
+import type { Page } from "../test.ts";
+import { freshEvaluationProject } from "./fresh-project";
 
 // The design system's empty state owns the docs link's wording and tone; the page, its address.
 const expectDocumentationLink = async (page: Page, href: string) => {
@@ -11,7 +12,7 @@ const expectDocumentationLink = async (page: Page, href: string) => {
 test("empty pages link to their documentation and section carets stay dim", async ({
   page,
 }, testInfo) => {
-  const projectSlug = await getProjectSlug(page);
+  const projectSlug = await freshEvaluationProject(page);
 
   await page.goto(`/${projectSlug}/online-evaluations`);
   await expectDocumentationLink(

@@ -83,6 +83,24 @@ export async function isAddressConfirmed(email: string): Promise<boolean> {
   return result.rows[0]?.emailVerified === true;
 }
 
+/** Only the freshly registered SSO simulator organisation gets a test subscription. */
+export async function seedSsoTestSubscription({
+  organizationId,
+  domain,
+}: {
+  organizationId: string;
+  domain: string;
+}): Promise<void> {
+  if (!/^sl2-[0-9a-f]{8}\.test$/.test(domain)) throw new Error("Expected an idpsim test domain");
+  const result = await getPool().query(
+    `INSERT INTO "Subscription" (id, "organizationId", plan, status, "startDate")
+     SELECT $1, id, 'ENTERPRISE', 'ACTIVE', now() FROM "Organization"
+     WHERE id = $2 AND name = $3`,
+    [`sso-e2e-${domain}`, organizationId, `SSO ${domain}`],
+  );
+  if (result.rowCount !== 1) throw new Error("Missing SSO test organisation");
+}
+
 /** Closes the pool. Call once, from a suite-level `afterAll`. */
 export async function closeDb(): Promise<void> {
   await pool?.end();

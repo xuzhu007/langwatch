@@ -7,7 +7,6 @@
 import { createTenantId, InMemoryProcessStore, OutboxDispatcherService } from "@langwatch/eventing";
 import { generate } from "@langwatch/ksuid";
 import { ORGANIZATION_AUDIT_RECORDED_EVENT_TYPE } from "@langwatch/organization-contract";
-import { nowInstant } from "@langwatch/time";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -73,7 +72,7 @@ describe("given an audit intent in organization's outbox", () => {
       const fact = admissionFact();
 
       await store.appendIntents(organizationAuditAppend({ fact }));
-      await dispatcher.runOnce({ now: nowInstant().epochMilliseconds + 1 });
+      await dispatcher.runOnce({ now: fact.occurredAt + 1 });
 
       expect(send).toHaveBeenCalledExactlyOnceWith(fact);
       const [event] = new RecordAuditCommand().handle({
@@ -100,7 +99,7 @@ describe("given an audit intent in organization's outbox", () => {
       const fact = admissionFact();
       await store.appendIntents(organizationAuditAppend({ fact }));
 
-      const now = nowInstant().epochMilliseconds + 1;
+      const now = fact.occurredAt + 1;
       await dispatcher.runOnce({ now });
       sender = { send };
       await dispatcher.runOnce({ now: now + 1 });

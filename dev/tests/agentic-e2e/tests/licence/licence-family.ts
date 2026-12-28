@@ -9,6 +9,7 @@ import {
   WRONG_PRIVATE_KEY,
 } from "@langwatch/enterprise-licensing-process/testing";
 
+import { effectiveDeploymentMode } from "../deployment-mode.ts";
 import { E2E_ENTERPRISE_LICENSE_KEY } from "../license.fixture";
 import { getOrgAndTeamIds } from "../members/steps";
 import { expect, type Page } from "../test.ts";
@@ -94,7 +95,7 @@ export async function uploadLicence({ page, licenseKey }: { page: Page; licenseK
   };
 }
 
-export async function thenUploadIsRefused({
+export async function expectUploadRefused({
   page,
   licenseKey,
   code,
@@ -121,18 +122,28 @@ export async function givenLicenceIsInstalled({
 }
 
 /** Drops any pasted licence; a refusal for "nothing to remove" is fine, the status check is not. */
-export async function givenNoPastedLicence({ page }: { page: Page }) {
+export async function removePastedLicence({ page }: { page: Page }) {
   const { organizationId } = await getOrgAndTeamIds(page);
   await page.request.post("/api/trpc/license.remove", { data: { organizationId } });
-  await thenNoPastedLicence({ page });
 }
 
-export async function thenNoPastedLicence({ page }: { page: Page }) {
+export async function expectNoPastedLicence({ page }: { page: Page }) {
   const { organizationId } = await getOrgAndTeamIds(page);
   const response = await page.request.get(
     "/api/trpc/license.getStatus?input=" + encodeURIComponent(JSON.stringify({ organizationId })),
   );
+  expect(response.status()).toBe(200);
   const body = await response.json();
+  // Removing the organization's key reveals the configured instance licence.
+  if (effectiveDeploymentMode() === "sh-licensed") {
+    expect(body?.result?.data).toMatchObject({
+      hasLicense: true,
+      valid: true,
+      source: "environment",
+      plan: "ENTERPRISE",
+    });
+    return;
+  }
   expect(body?.result?.data?.hasLicense, JSON.stringify(body)).toBe(false);
 }
 
@@ -148,7 +159,7 @@ export async function sweepEnterpriseFeatures({ page }: { page: Page }) {
   return answers;
 }
 
-export async function thenEveryFeatureRefuses({ page }: { page: Page }) {
+export async function expectEnterpriseFeaturesRefused({ page }: { page: Page }) {
   for (const { feature, status } of await sweepEnterpriseFeatures({ page })) {
     expect(status, feature).toBeGreaterThanOrEqual(400);
     expect(status, `${feature} must be mounted`).not.toBe(404);
@@ -156,7 +167,7 @@ export async function thenEveryFeatureRefuses({ page }: { page: Page }) {
   }
 }
 
-export async function thenEveryFeatureAnswers({ page }: { page: Page }) {
+export async function expectEnterpriseFeaturesAvailable({ page }: { page: Page }) {
   for (const { feature, status } of await sweepEnterpriseFeatures({ page })) {
     expect(status, feature).toBe(200);
   }

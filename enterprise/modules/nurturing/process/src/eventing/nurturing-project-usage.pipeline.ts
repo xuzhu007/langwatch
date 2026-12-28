@@ -205,6 +205,31 @@ export const TRACE_USAGE_SYNC_WINDOW_MS = 15 * 60_000;
  */
 const KEYED_FOLD_OPTIONS = { refoldOnOutOfOrder: false } as const;
 
+/**
+ * Nor can a keyed fold be rebuilt from one aggregate, so a missed hand-off retires dead unless the
+ * fold takes the one event re-sent; only a fold that a repeat leaves unchanged may. Spec: "A usage
+ * lane that missed a fact gets the one fact re-sent, not a rebuild".
+ */
+const RESEND_ON_REDELIVERY = { resendOnRedelivery: true } as const;
+
+/**
+ * The trace-day folds only sum and take maxima, so a spent job is dead-lettered, as trace's own
+ * order-insensitive folds are (§9): one poison fact must not stall its project's day.
+ */
+const DEAD_LETTER_WHEN_SPENT = { onExhausted: "dead-letter" } as const;
+
+/**
+ * The owners whose usage comes out the same however often and in whatever order a fact lands: a
+ * maximum, a set and a flag with its days. A prompt or evaluator re-sent after its deletion would
+ * count it again, so those folds keep the dead letter.
+ */
+const RESENDS_ON_REDELIVERY: Readonly<Record<NurturingProjectUsageOwner, boolean>> = {
+  prompt: false,
+  evaluator: false,
+  scenario: true,
+  simulation: true,
+};
+
 /** Each owner pipeline's facts, each parsed by its owner contract's own schema. */
 export const nurturingProjectUsagePeerEvents = {
   prompt: [
@@ -303,7 +328,9 @@ export function nurturingProjectUsagePeerFold<Owner extends NurturingProjectUsag
       key: (event) => projectIdOf(event as NurturingProjectUsagePeerEvent),
       store: store.forOwner(owner),
       LastEventOccurredAtKey: "LastEventOccurredAt",
-      options: KEYED_FOLD_OPTIONS,
+      options: RESENDS_ON_REDELIVERY[owner]
+        ? { ...KEYED_FOLD_OPTIONS, ...RESEND_ON_REDELIVERY }
+        : KEYED_FOLD_OPTIONS,
     },
   };
 }
@@ -439,15 +466,19 @@ export function nurturingTraceDaySpansFold(
         traceDayKeyOf({ projectId: String(tenantId), day: utcDayOf(createdAt) }),
       store,
       LastEventOccurredAtKey: NO_LAST_EVENT_OCCURRED_AT,
-      options: { ...KEYED_FOLD_OPTIONS, enqueue: { filter: ({ data }) => isCountedTrace(data) } },
+      options: {
+        ...KEYED_FOLD_OPTIONS,
+        ...DEAD_LETTER_WHEN_SPENT,
+        enqueue: { filter: ({ data }) => isCountedTrace(data) },
+      },
     },
   };
 }
 
 /**
- * One project's failed traces per UTC day of append, from trace's own trace_failed fact, in rows
- * of its own beside the spans fold's. Sample and Langy failures mint no job, and apply skips any a
- * replay hands it.
+ * One project's failed traces per UTC day of append, from trace_failed, in rows beside the spans
+ * fold's; sample and Langy failures mint no job and fold to nothing. A missed hand-off re-sends its
+ * one fact: project-usage.feature, "A usage fact re-sent after it already folded is counted once".
  */
 export function nurturingTraceDayFailuresFold(
   store: FoldProjectionStore<NurturingTraceDay>,
@@ -472,6 +503,8 @@ export function nurturingTraceDayFailuresFold(
       LastEventOccurredAtKey: NO_LAST_EVENT_OCCURRED_AT,
       options: {
         ...KEYED_FOLD_OPTIONS,
+        ...RESEND_ON_REDELIVERY,
+        ...DEAD_LETTER_WHEN_SPENT,
         enqueue: { filter: ({ data }) => isCustomerOrigin(data.origin) },
       },
     },
@@ -1017,14 +1050,7 @@ export function organizationMembershipFactOf(
   }
 }
 
-/**
- * The member copy's store: one statement a fact, never a batch (no `bulkAppend`), since the
- * write's erasure check and re-check read the marks each fact meets. Each change keeps its latest
- * time, so a redelivered, late or replayed fact leaves the row as live delivery would.
- */
-const memberStore = (
-  members: Pick<NurturingOrganizationMemberRepository, "recordMembershipChange">,
-) => ({ append: (fact: NurturingMembershipFact) => members.recordMembershipChange(fact) });
+const MEMBER_WRITES_PER_GROUP = 8;
 
 /**
  * Nurturing's own copy of who belongs to which organization, from organization's member facts
@@ -1042,7 +1068,22 @@ export function nurturingOrganizationMembersMap(
         const result = organizationMembershipFactOf(event);
         return result.kind === "membership" ? result.fact : null;
       },
-      store: memberStore(members),
+      store: {
+        append: (fact) => members.recordMembershipChange(fact),
+        // One organization can fill an entire replay batch. The latest timestamp wins for each
+        // change, so writes can overlap while each keeps its own erasure check and re-check.
+        bulkAppend: async (facts) => {
+          for (let i = 0; i < facts.length; i += MEMBER_WRITES_PER_GROUP) {
+            const group = facts.slice(i, i + MEMBER_WRITES_PER_GROUP);
+            // Drain even on failure so a retry never races writes left behind by this batch.
+            const results = await Promise.allSettled(
+              group.map(async (fact) => members.recordMembershipChange(fact)),
+            );
+            const failure = results.find((result) => result.status === "rejected");
+            if (failure) throw failure.reason;
+          }
+        },
+      },
     },
   };
 }
@@ -1062,7 +1103,7 @@ export function nurturingAuthMembersMap(
         change: "joined",
         at: occurredAt,
       }),
-      store: memberStore(members),
+      store: { append: (fact) => members.recordMembershipChange(fact) },
     },
   };
 }

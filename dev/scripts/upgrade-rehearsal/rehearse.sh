@@ -165,6 +165,7 @@ write_env_file() {
     echo "IS_SAAS=${REHEARSAL_IS_SAAS:-true}"
     echo "LANGWATCH_CONNECT_DISABLED=true"
     echo "DISABLE_USAGE_STATS=true"
+    echo "BLOCK_LOCAL_HTTP_CALLS=true"
     echo "GROUP_QUEUE_ENVELOPE_WRITES_ENABLED=true"
     # Main's SaaS boot throws without a Stripe key; a dummy test key, never a real one.
     echo "STRIPE_SECRET_KEY=sk_test_rehearsal"
@@ -379,11 +380,17 @@ stop_paused_worker() {
 phase1_overlap() {
   if [[ -n ${REHEARSAL_POSTGRES_SQL:-} ]]; then
     compose exec -T postgres psql -X -U prisma -d mydb -v ON_ERROR_STOP=1 -v run="$RUN_ID" -f - \
-      <"$HERE/seed/legacy-trace-media.sql" >"$RUN_DIR/evidence/logs/legacy-trace-media-seed.log"
+      <"$HERE/seed/fork-3.31.sql" >"$RUN_DIR/evidence/logs/fork-seed.log"
     log "phase 1: applying the DBA handoff to the seeded fork schema"
     compose exec -T -e PGOPTIONS="-c search_path=mydb" postgres psql -X \
       -U prisma -d mydb -v ON_ERROR_STOP=1 -f - <"$REHEARSAL_POSTGRES_SQL" \
       >"$RUN_DIR/evidence/logs/dba-postgres.log" 2>&1
+    if [[ -n ${REHEARSAL_POSTGRES_VERIFY_SQL:-} ]]; then
+      compose exec -T -e PGOPTIONS="-c search_path=mydb -c default_transaction_read_only=on" postgres psql -XAt \
+        -U prisma -d mydb -v ON_ERROR_STOP=1 -f - <"$REHEARSAL_POSTGRES_VERIFY_SQL" \
+        >"$RUN_DIR/evidence/dba-verify.txt"
+      awk -F'|' 'NR > 1 && $NF != "t" {bad=1} END {exit bad || NR != 190}' "$RUN_DIR/evidence/dba-verify.txt"
+    fi
   fi
   start_load
   log "phase 1: head's upgrade while the old api serves"
@@ -456,7 +463,7 @@ settle() {
     queued="$(queue_depth 2>/dev/null || echo 1)"
     [[ "$open" == "0" && "$queued" == "0" ]] && break
     if ((tenant > 0 && SECONDS >= next_pass)); then
-      # A killed 3.25 worker's heartbeat can hold project backfills until its roster entry expires.
+      # A killed old worker's heartbeat can hold project backfills until its roster entry expires.
       # Exercise the normal tenant pass after cutover instead of waiting for its hourly schedule.
       head_task system-migrations-pass >>"$RUN_DIR/evidence/logs/tenant-passes.log" 2>&1 || return 1
       next_pass=$((SECONDS + 90))
@@ -633,8 +640,15 @@ phase4_reupgrade() {
   settle
   if [[ -n ${REHEARSAL_POSTGRES_SQL:-} ]]; then
     compose exec -T postgres psql -XAt -U prisma -d mydb -v ON_ERROR_STOP=1 -v run="$RUN_ID" -f - \
-      <"$HERE/seed/check-trace-media-owner.sql" >"$RUN_DIR/evidence/trace-media-owner.txt"
-    grep -qx 't' "$RUN_DIR/evidence/trace-media-owner.txt"
+      <"$HERE/seed/check-fork-data.sql" >"$RUN_DIR/evidence/fork-data.txt"
+    awk '$0 != "t" {bad=1} END {exit bad || NR != 3}' "$RUN_DIR/evidence/fork-data.txt"
+  fi
+  if [[ -n ${REHEARSAL_CLICKHOUSE_VERIFY_SQL:-} ]]; then
+    local target
+    for target in clickhouse clickhouse-private; do
+      clickhouse_at "$target" "$(<"$REHEARSAL_CLICKHOUSE_VERIFY_SQL")" >"$RUN_DIR/evidence/$target-verify.tsv"
+      awk -F'\t' '$1 != "langwatch" || $3 != 1 {bad=1} END {exit bad || NR != 72}' "$RUN_DIR/evidence/$target-verify.tsv"
+    done
   fi
   ledger_query ledger-steps-reupgrade.json
   snapshot_queues queues-reupgrade.json

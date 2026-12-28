@@ -7,9 +7,16 @@ import { releaseFlags, type Named } from "@langwatch/module";
 import { z } from "zod";
 
 export const FRONTEND_FEATURE_FLAGS = [
+  // The LangWatch Models product: switcher entry, sidebar and its pages under /gateway/models.
+  "release_ui_models_enabled",
+  // Whether the models door answers; the Models overview shows its quickstart only when on.
+  "release_langwatch_models_api",
   "release_ui_ai_gateway_menu_enabled",
   "release_ui_beta_annotations_trained_enabled",
   "release_voice_agents_enabled",
+  // The Scenario Connector agent card and editor; runs check the same flag (ADR-194). On by
+  // default, kept as a kill switch.
+  "release_scenario_connector_steps",
   // Governance: gates personal-keys / admin oversight / RoutingPolicy /
   // IngestionSource UI. On by default (ADR-038 Decision 7); SaaS rollout
   // and per-org kill switches are operator-store rules. Distinct from
@@ -21,6 +28,9 @@ export const FRONTEND_FEATURE_FLAGS = [
   // default; the section flag being off still hides both.
   "release_ui_governance_billed_cost_enabled",
   "release_langy_enabled",
+  // Team Langy (ADR-232): on by default, kept as a kill switch; off, a first send never
+  // waits on team access.
+  "release_langy_team_enabled",
   // Gates the Optimize this prompt menu item alongside the UI-action channel
   // it hands off to; the server-side dispatch checks the same flag.
   "release_langy_ui_actions",
@@ -48,7 +58,7 @@ export const FRONTEND_FEATURE_FLAGS = [
   "release_dashboards_in_every_product",
   // With release_dashboards, the organization-wide area: the /dashboards library and its pages.
   "release_dashboards_organization_area",
-  // The Insights inbox, its sidebar entry, the topbar bell and "Save as insight" on Langy answers.
+  // The Insights inbox, its sidebar entry and the topbar bell.
   "release_insights",
   // The Braids pages and their settings entry; braids already made still apply.
   "release_braids",
@@ -58,11 +68,16 @@ export const FRONTEND_FEATURE_FLAGS = [
   // bar says Instant Evals are not enabled instead of starting a run
   // (specs/traces-v2/instant-eval-search.feature).
   "release_instant_evals",
+  // Instant Evals results kept on their trace and recalled before judging (ADR-189).
+  "release_instant_eval_results",
   // The own decision models in the Instant Evals column of Default models (ADR-182).
   "release_instant_evals_own_decision_model",
   // The judge picker names the hosted model LangWatch Evals (preview), the LangWatch Judge router
   // (ADR-190).
   "release_instant_evals_judge_router",
+  // The Judge column and the scenario judge pickers offer LangWatch Judge (preview)
+  // (modules/scenario/specs/judge-preview.feature).
+  "release_langwatch_judge_preview",
   // The Data Privacy page's Essential or Strict organization picker, Strict's
   // price and its example (modules/data-privacy/specs/pii-redaction-level-picker.feature).
   "release_pii_redaction_model_enabled",
@@ -74,6 +89,13 @@ export const FRONTEND_FEATURE_FLAGS = [
   // The guided onboarding variant, read on the welcome flow with the user's
   // id, which the percentage rollout buckets on (guided-onboarding-variant.feature).
   "experiment_onboarding_langy_guided",
+  // The online evaluation editor's page and its entry on the online evaluations page
+  // (modules/monitor/specs/online-evaluation-editor-what-to-evaluate.feature).
+  "release_online_evaluations_editor",
+  // The editor's custom SQL condition and its once-a-minute notice (ADR-246).
+  "release_online_evaluations_microbatch",
+  // The ops console offers Agent access only while this system flag is on (ADR-202).
+  "ops_agent_access_enabled",
 ] as const;
 
 /** One `ReleaseFlagToken` per browser-visible flag; screens and readers name these. */

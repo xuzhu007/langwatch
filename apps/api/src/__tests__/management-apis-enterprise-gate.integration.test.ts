@@ -195,7 +195,10 @@ describe.skipIf(!stores)("given the management APIs on the live api", () => {
     await prisma.group.create({
       data: { organizationId: unlicensed.id, name: `Secret ${ns}`, slug: `secret-${ns}` },
     });
-    api = await bootLiveApi({ environment: { LANGWATCH_LICENSE_PUBLIC_KEY: keys.publicKey } });
+    // Exercise the plan gate where management access depends on the organization's licence.
+    api = await bootLiveApi({
+      environment: { IS_SAAS: "true", LANGWATCH_LICENSE_PUBLIC_KEY: keys.publicKey },
+    });
   }, 240_000);
 
   afterAll(async () => {

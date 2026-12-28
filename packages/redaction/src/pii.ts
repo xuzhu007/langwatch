@@ -24,7 +24,9 @@ export {
   isIdentifierAttributeName,
   nativePiiEntitiesForPolicy,
   needsStrictAnalysis,
+  redactAttributeInTurns,
   redactAttributeNative,
   type RedactionPolicy,
+  redactStringInTurns,
   redactStringNative,
 } from "./contentRedaction.ts";

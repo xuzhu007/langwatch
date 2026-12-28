@@ -14,11 +14,14 @@ import { nowInstant } from "@langwatch/time";
 import { initTRPC } from "@trpc/server";
 import { describe, expect, it } from "vitest";
 
+import { useA2aTargetDns } from "../../__tests__/support/a2a-target-dns.fixture.ts";
 import { memoryProjectWithTeam } from "../../__tests__/support/gateway-memory-seeds.fixture.ts";
 import { GatewayModule } from "../../app/gateway.app.ts";
 import { MemoryGatewayChannels } from "../../channels/memory/memory.gateway.channels.ts";
 import { MemoryGatewayRepositories } from "../../repositories/memory/memory.gateway.repositories.ts";
 import { gatewayA2aTargetTrpcTransport } from "../gateway-a2a-target.trpc.ts";
+
+useA2aTargetDns();
 
 type TestContext = { actor: { id: string } };
 
@@ -74,6 +77,8 @@ async function controlPlane() {
       oneTimeReveals: createApiFixture({}),
       apiKeys: createApiFixture({}),
       licensing: createApiFixture({}),
+      instantEvalJudge: createApiFixture({}),
+      dataPrivacy: createApiFixture({}),
     },
     repositories: MemoryGatewayRepositories.create(),
     config: {
@@ -85,7 +90,12 @@ async function controlPlane() {
       baseUrl: void 0,
       publicUrl: void 0,
       isSaas: false,
+      nodeEnvironment: void 0,
       allowLoopbackVoiceProviders: false,
+      blockLocalHttpCalls: false,
+      allowedProxyHosts: [],
+      configSealingPublicKey: undefined,
+      internalStrict: false,
     },
     resources: new ResourceScope(),
     secrets: noSecrets,

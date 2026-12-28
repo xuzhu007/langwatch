@@ -195,6 +195,42 @@ describe.skipIf(!DB_URL)("organization's seat peak rows (Postgres)", () => {
   });
 
   describe("given an organization of many members", () => {
+    /** @scenario "A large opening snapshot commits all its holder batches together" */
+    it("rolls back earlier batches with the counts and can retry the whole snapshot", async () => {
+      const organizationId = organization();
+      const holders = Array.from({ length: 1001 }, (_, i) => ({
+        holder: { kind: "member" as const, userId: `m-${i}` },
+        seat: "full" as const,
+      }));
+      const fact = snapshot({ organizationId, occurredAt: NOV_1, holders });
+      const slice = { organizationId, holders: [], dueBefore: NOV_1 };
+      const batches: number[] = [];
+      const interrupted = prisma.$extends({
+        query: {
+          organizationSeatPeakHolder: {
+            async createMany({ args, query }) {
+              batches.push(Array.isArray(args.data) ? args.data.length : 1);
+              if (batches.length === 2) throw new Error("interrupted holder insert");
+              return query(args);
+            },
+          },
+        },
+      });
+      const repository = PrismaOrganizationSeatPeakRepository.create(interrupted as PrismaClient);
+
+      await expect(
+        repository.update(slice, (state) => foldSeatPeak({ state, fact })),
+      ).rejects.toThrow("interrupted holder insert");
+
+      expect(batches).toEqual([500, 500]);
+      const where = { organizationId };
+      expect(await prisma.organizationSeatPeakHolder.count({ where })).toBe(0);
+      expect(await prisma.organizationSeatPeak.count({ where })).toBe(0);
+      await foldThroughRows({ organizationId, fact });
+      expect(await prisma.organizationSeatPeakHolder.count({ where })).toBe(1001);
+      expect((await peaks.getState(slice)).counts).toEqual({ full: 1001, lite: 0, developer: 0 });
+    });
+
     it("writes only the moved holder's row for one change", async () => {
       const organizationId = organization();
       const holders = Array.from({ length: 500 }, (_, i) => ({

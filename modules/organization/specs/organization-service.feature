@@ -216,6 +216,27 @@ Feature: Shared organization service
     And none is recorded for the disabled member or the deactivated user
 
   @unit
+  Scenario: The member listing streams a large organization in bounded batches
+    Given more than a thousand active members in one organization
+    When the member listing step reads that organization
+    Then each active membership is sent once in batches of at most 500
+    And the page ends at the organization only after the last batch succeeds
+
+  @unit
+  Scenario: The member listing can resume inside a large organization
+    Given more than a thousand active members in one organization
+    When a worker stops after saving the first member batch
+    Then the next worker sends the remaining members and the following organizations
+    And a checkpoint from a completed organization still starts after that organization
+
+  @unit
+  Scenario: Member backfill appends are bounded per organization
+    Given many listed members share one organization's event stream
+    When the worker drains the listing commands
+    Then it can append up to 100 member facts together
+    And live admissions keep their original delivery policy
+
+  @unit
   Scenario: Re-running the member listing step records nothing new
     Given the member listing step already ran
     When it runs again
@@ -227,6 +248,13 @@ Feature: Shared organization service
     When the member listing step runs as a dry run
     Then no fact is sent
     And the report counts the facts a real run sends, by the same rule
+
+  @integration
+  Scenario: Removing the last member of a batch does not skip the next members
+    Given two organizations whose active memberships span several batches
+    When the last membership of the first batch is removed before the second read
+    Then the next batch starts after its keys and includes the second organization
+    And no previously read membership is repeated
 
   @integration
   Scenario: The member listing reads only active memberships from Postgres

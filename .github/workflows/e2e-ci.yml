@@ -50,6 +50,7 @@ jobs:
               - 'modules/**'
               - 'enterprise/**'
               - 'sdks/python/**'
+              - 'services/nlpgo/**'
               - 'dev/tests/agentic-e2e/**'
               # The single lockfile, workspace definition, root manifest and
               # hoist config live at the repo root since ADR-076; a dependency
@@ -59,6 +60,8 @@ jobs:
               - 'package.json'
               - '.npmrc'
               - '.github/workflows/e2e-ci.yml'
+              - 'cmd/waitcontainers/**'
+              - 'tools/waitcontainers/**'
 
   e2e:
     needs: changes
@@ -109,7 +112,7 @@ jobs:
       LW_GATEWAY_JWT_SECRET: "e2e-gateway-jwt-secret-00000000000000000000000000000000000000000"
       LW_VIRTUAL_KEY_PEPPER: "e2e-virtual-key-pepper-00000000000000000000000000000000000000000"
       SKIP_ENV_VALIDATION: "true"
-      OPS_PII_STRICT_PRESIDIO_REDACTION_DISABLED: "1"
+      OPS_PII_STRICT_REDACTION_DISABLED: "1"
       NODE_ENV: "development"
       # The front-door suite runs passkey ceremonies, served only with the switch on.
       PASSKEYS_ENABLED: "on"
@@ -122,83 +125,42 @@ jobs:
       # 本 workflow 启动的是自托管应用，无限计划映射为 Enterprise。
       E2E_EXPECTED_CURRENT_PLAN: "enterprise"
 
-    services:
-      postgres:
-        image: postgres:16
-        ports:
-          - 5433:5432
-        env:
-          POSTGRES_DB: testdb
-          POSTGRES_USER: prisma
-          POSTGRES_PASSWORD: prisma
-        options: >-
-          --health-cmd "pg_isready -U prisma"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-      redis:
-        image: redis:alpine
-        ports:
-          - 6380:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-      clickhouse:
-        image: clickhouse/clickhouse-server:26.8.36.3
-        ports:
-          - 8123:8123
-        env:
-          CLICKHOUSE_DB: default
-          CLICKHOUSE_USER: default
-          CLICKHOUSE_PASSWORD: ci_password
-        options: >-
-          --health-cmd "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-      opensearch:
-        image: langwatch/opensearch-lite:latest
-        ports:
-          - 9201:9200
-        env:
-          discovery.type: single-node
-          DISABLE_SECURITY_PLUGIN: "true"
-          OPENSEARCH_JAVA_OPTS: "-Xms256m -Xmx256m"
-          cluster.routing.allocation.disk.threshold_enabled: "false"
-          bootstrap.memory_lock: "false"
-          node.store.allow_mmap: "false"
-        options: >-
-          --health-cmd "curl -s http://localhost:9200 || exit 1"
-          --health-interval 30s
-          --health-timeout 30s
-          --health-retries 3
-
-      # No nlpgo runs in this job: only `pnpm dev` starts one, and the api and
-      # worker below are started directly. LANGWATCH_NLP_SERVICE therefore names
-      # a port nothing listens on, so a scenario run is only queued, never
-      # executed; the scenario specs assert the queued run or the missing-provider
-      # notice. A suite that needs a run to finish starts nlpgo the way
-      # sdk-javascript-ci.yml does (go build ./cmd/service, then `nlpgo`).
-
-      langevals:
-        image: langwatch/langevals:latest
-        ports:
-          - 5564:5562
-        env:
-          DISABLE_EVALUATORS_PRELOAD: "true"
-        options: >-
-          --health-cmd "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5562/healthcheck')\" || exit 1"
-          --health-interval 15s
-          --health-timeout 10s
-          --health-retries 12
-          --health-start-period 30s
-
     steps:
+      # Plain containers started in the background, not a `services:` block: the
+      # image pulls overlap the checkout and install, and the wait steps hold the
+      # first step that reads each (specs/ci/app-ci-datastores.feature). The upgrade's
+      # datastores pull first. The HTTP agent cases also run nlpgo from this checkout.
+      # Postgres is checked over TCP and ClickHouse gets no CLICKHOUSE_DB: either init
+      # server answers a check inside the container before the published port is up.
+      - name: Start the datastores and langevals in the background
+        timeout-minutes: 1
+        run: |
+          {
+            docker run -d --name postgres -p 5433:5432 \
+              -e POSTGRES_DB=testdb -e POSTGRES_USER=prisma -e POSTGRES_PASSWORD=prisma \
+              --health-cmd "pg_isready -h 127.0.0.1 -U prisma" --health-interval 2s --health-timeout 5s --health-retries 60 \
+              postgres:16 &
+            docker run -d --name redis -p 6380:6379 \
+              --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 5s --health-retries 60 \
+              redis:alpine &
+            docker run -d --name clickhouse -p 8123:8123 \
+              -e CLICKHOUSE_USER=default -e CLICKHOUSE_PASSWORD=ci_password \
+              --health-cmd "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1" \
+              --health-interval 2s --health-timeout 5s --health-retries 60 \
+              clickhouse/clickhouse-server:26.8.36.3 &
+            wait
+            docker run -d --name opensearch -p 9201:9200 \
+              -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e "OPENSEARCH_JAVA_OPTS=-Xms256m -Xmx256m" \
+              -e cluster.routing.allocation.disk.threshold_enabled=false -e bootstrap.memory_lock=false -e node.store.allow_mmap=false \
+              --health-cmd "curl -s http://localhost:9200 || exit 1" --health-interval 5s --health-timeout 30s --health-retries 60 \
+              langwatch/opensearch-lite:latest &
+            docker run -d --name langevals -p 5564:5562 -e DISABLE_EVALUATORS_PRELOAD=true \
+              --health-cmd "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:5562/healthcheck')\" || exit 1" \
+              --health-interval 5s --health-timeout 10s --health-retries 60 --health-start-period 30s \
+              langwatch/langevals:latest &
+            wait
+          } > "$RUNNER_TEMP/datastores.log" 2>&1 < /dev/null &
+
       - name: Generate a throwaway CREDENTIALS_SECRET
         # The api refuses to boot without a 32-byte hex encryption key. Generated
         # per run: a committed hex literal reads as a leaked key to the scanner.
@@ -273,8 +235,15 @@ jobs:
       - name: Prepare files
         run: pnpm start:prepare:files && pnpm ensure:built
 
+      - name: Build the NLP service for the HTTP agent tests
+        run: go build -o "$RUNNER_TEMP/langwatch-service" ./cmd/service
+
       - name: Install goose
         run: bash .github/scripts/install-goose.sh
+
+      - name: Wait for Postgres, Redis and ClickHouse
+        timeout-minutes: 5
+        run: go run ./cmd/waitcontainers -start-log "$RUNNER_TEMP/datastores.log" -timeout 240s postgres redis clickhouse
 
       # The api and the worker never migrate and refuse to serve until the
       # upgrade has run: the preparation script, `upgrade` then the
@@ -294,6 +263,10 @@ jobs:
       - name: Unit-test the e2e guard
         run: pnpm --filter langwatch-e2e-tests test:unit
 
+      - name: Wait for OpenSearch and langevals
+        timeout-minutes: 6
+        run: go run ./cmd/waitcontainers -start-log "$RUNNER_TEMP/datastores.log" -timeout 300s opensearch langevals
+
       - name: Run E2E tests
         env:
           # Launch the runner's preinstalled Google Chrome (no browser download)
@@ -301,28 +274,36 @@ jobs:
           # The api started below serves the suite; the e2e stack borrows it instead of booting its own.
           LANGWATCH_E2E_BASE_URL: "http://localhost:5570"
         run: |
+          LANGWATCH_NLP_INTERNAL_SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::$LANGWATCH_NLP_INTERNAL_SECRET"
+          export LANGWATCH_NLP_INTERNAL_SECRET
+          # Evaluator nodes call the project's API through LANGWATCH_ENDPOINT.
+          LANGWATCH_ENDPOINT="$BASE_HOST" SERVER_ADDR=127.0.0.1:5563 \
+            BLOCK_LOCAL_HTTP_CALLS=true ALLOWED_PROXY_HOSTS=127.0.0.1 \
+            "$RUNNER_TEMP/langwatch-service" nlpgo > "$RUNNER_TEMP/nlpgo.log" 2>&1 &
+          service_pids=("$!")
+          trap 'kill "${service_pids[@]}" 2>/dev/null || true' EXIT
+          curl -fsS --max-time 5 --retry 20 --retry-delay 1 --retry-connrefused "$LANGWATCH_NLP_SERVICE/healthz"
+
           # Start the API process in the background. It serves the REST and
           # tRPC families AND the browser bundle built above.
           API_PORT=5570 pnpm --filter @langwatch/platform-api start &
-          APP_PID=$!
+          service_pids+=("$!")
           # The worker folds the projections the api waits on (grants, sign-in
           # routing); without it every command that reads its own write times out.
           pnpm --filter @langwatch/worker start &
-          WORKER_PID=$!
+          service_pids+=("$!")
 
           # Wait for app to be ready (global-setup.ts also checks, but this ensures the process is up)
           sleep 5
 
           # Run tests from the self-contained e2e package; the sso and licence journeys need their own modes
           cd dev/tests/agentic-e2e && pnpm test --project=unit --project=journey --project=chromium
-          TEST_EXIT=$?
-
-          # Cleanup
-          kill $APP_PID $WORKER_PID || true
-          exit $TEST_EXIT
 
       - name: Upload test results
         if: always()
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: playwright-report
@@ -331,6 +312,8 @@ jobs:
 
       - name: Upload test artifacts
         if: failure()
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: test-results
@@ -339,12 +322,16 @@ jobs:
 
       - name: Set up Go for the Slack notifier
         if: failure() && github.ref == 'refs/heads/main'
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.work
           cache-dependency-path: "*/go.sum"
       - name: Notify Slack on failure
         if: failure() && github.ref == 'refs/heads/main'
+        timeout-minutes: 3
+        continue-on-error: true
         env:
           SLACK_RELEASE_NOTIFICATION_WEBHOOK_URL: ${{ secrets.SLACK_RELEASE_NOTIFICATION_WEBHOOK_URL }}
           GH_TOKEN: ${{ github.token }}

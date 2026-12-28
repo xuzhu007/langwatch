@@ -87,7 +87,20 @@ function listing() {
 }
 
 /** The step as organization.module.ts composes it: the page walk over the listing's pages. */
-function runStep(service: OrganizationMemberListingService, { dryRun = false } = {}) {
+function runStep(
+  service: OrganizationMemberListingService,
+  {
+    after,
+    dryRun = false,
+    signal = new AbortController().signal,
+    onPage = async () => {},
+  }: {
+    after?: string;
+    dryRun?: boolean;
+    signal?: AbortSignal;
+    onPage?: (page: { afterOrganizationId: string }) => Promise<void>;
+  } = {},
+) {
   return OrganizationPageBackfillService.create({
     peers: {
       page: async (input) => {
@@ -97,10 +110,10 @@ function runStep(service: OrganizationMemberListingService, { dryRun = false } =
     },
     pageSize: 1,
   }).backfill({
-    after: undefined,
+    after,
     dryRun,
-    signal: new AbortController().signal,
-    onPage: async () => {},
+    signal,
+    onPage,
   });
 }
 
@@ -129,6 +142,105 @@ beforeEach(() => {
 });
 
 describe("given organizations with active, disabled and deactivated members", () => {
+  describe("when one organization spans several batches", () => {
+    /** @scenario "The member listing can resume inside a large organization" */
+    it("resumes at the first unsaved member before moving on to the next organization", async () => {
+      const users = Array.from({ length: 1000 }, (_, i) => `member:${String(i).padStart(3, "0")}`);
+      for (const userId of users) member({ organizationId: "org_acme", userId });
+      const first = listing();
+      const controller = new AbortController();
+      let saved: string | undefined;
+      await expect(
+        runStep(first.service, {
+          signal: controller.signal,
+          onPage: async ({ afterOrganizationId }) => {
+            saved = afterOrganizationId;
+            controller.abort(new Error("worker stopped"));
+          },
+        }),
+      ).rejects.toThrow("worker stopped");
+      expect(first.batches.map((batch) => batch.length)).toEqual([500]);
+
+      const next = listing();
+      const result = await runStep(next.service, { after: saved });
+      expect(next.batches.map((batch) => batch.length)).toEqual([500, 1, 1]);
+      expect([...first.batches, ...next.batches].flat().map(({ userId }) => userId)).toEqual([
+        "ada",
+        ...users,
+        "linus",
+      ]);
+      expect(result.afterOrganizationId).toBe("org_empty");
+    });
+
+    /** @scenario "The member listing can resume inside a large organization" */
+    it("still accepts a checkpoint containing only a completed organization id", async () => {
+      const { service, batches } = listing();
+      await runStep(service, { after: "org_acme" });
+      expect(keysOf(batches)).toEqual(["org_beta:linus:member_listed"]);
+    });
+
+    /** @scenario "The member listing can resume inside a large organization" */
+    it("stops before sending the next batch if the queue or ledger refuses progress", async () => {
+      for (let i = 0; i < 500; i++) member({ organizationId: "org_acme", userId: `user-${i}` });
+      const { service, batches } = listing();
+      await expect(
+        runStep(service, {
+          onPage: async () => {
+            throw new Error("checkpoint refused");
+          },
+        }),
+      ).rejects.toThrow("checkpoint refused");
+      expect(batches.map((batch) => batch.length)).toEqual([500]);
+    });
+
+    /** @scenario "The member listing streams a large organization in bounded batches" */
+    it("records each member once and finishes the organization before advancing", async () => {
+      const users = Array.from({ length: 1000 }, (_, index) => `user-${index}`);
+      for (const userId of users) member({ organizationId: "org_acme", userId });
+      const { service, batches } = listing();
+
+      const page = await service.listPage({ afterOrganizationId: null, limit: 1, dryRun: false });
+
+      expect(batches.map((batch) => batch.length)).toEqual([500, 500, 1]);
+      expect(batches.flat().map(({ userId }) => userId)).toEqual(["ada", ...users.toSorted()]);
+      expect(page).toEqual({ lastOrganizationId: "org_acme", organizations: 1, listed: 1001 });
+      const report = await runStep(service, {
+        dryRun: true,
+        onPage: async () => {
+          throw new Error("a dry run must not advance the checkpoint");
+        },
+      });
+      expect(report.changed).toBe(1002);
+      expect(batches).toHaveLength(3);
+    });
+
+    /** @scenario "The member listing streams a large organization in bounded batches" */
+    it("rejects an interrupted page and reuses its membership keys on retry", async () => {
+      for (let i = 0; i < 500; i++) {
+        member({ organizationId: "org_acme", userId: `member-${i}` });
+      }
+      const controller = new AbortController();
+      const interrupted = listing();
+      interrupted.service.connect({
+        recordMemberListed: {
+          sendBatch: async (batch) => {
+            interrupted.batches.push([...batch]);
+            controller.abort(new Error("lease lost"));
+          },
+        },
+      });
+      const page = { afterOrganizationId: null, limit: 1, dryRun: false };
+
+      await expect(runStep(interrupted.service, { signal: controller.signal })).rejects.toThrow(
+        "lease lost",
+      );
+      expect(interrupted.batches).toHaveLength(1);
+      const retry = listing();
+      expect((await retry.service.listPage(page)).listed).toBe(501);
+      expect(keysOf(retry.batches.slice(0, 1))).toEqual(keysOf(interrupted.batches));
+    });
+  });
+
   describe("when the member listing step runs", () => {
     /** @scenario "Existing active members are listed as organization's facts by the member listing step" */
     it("sends one fact per active membership, with when it joined, marked backfilled", async () => {

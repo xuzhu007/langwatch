@@ -3,7 +3,7 @@
 # stdlib only). Built here so the builder carries the binary and no Go
 # toolchain, and so this layer caches until those two directories change.
 # `go mod download` is skipped on purpose: the binary imports no module.
-FROM golang:1.27.4-alpine AS devscripts
+FROM golang:1.27.5-alpine AS devscripts
 WORKDIR /src
 COPY go.work go.work.sum ./
 COPY cmd/go.* cmd/
@@ -26,7 +26,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 # binary, never a cmd/service subcommand: that refuses to boot with
 # LANGWATCH_API_KEY set, and a run's key arrives in exactly that variable.
 # Cross-compiled on the build host, like Dockerfile.go-services.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS scenariorunner
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS scenariorunner
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
@@ -69,7 +69,7 @@ RUN find . ! -type d ! -name package.json -delete && find . -depth -type d -empt
 FROM node:24.22.1-alpine AS node-toolchain
 ENV npm_config_package_import_method=copy UV_USE_IO_URING=0 npm_config_network_concurrency=4 npm_config_fetch_retries=5 npm_config_fetch_timeout=300000
 RUN apk --no-cache add curl python3 make gcc g++ openssl bash
-RUN npm install -g pnpm@12.6.0 && npm cache clean --force
+RUN npm install -g pnpm@12.10.1 && npm cache clean --force
 ENV pnpm_config_store_dir=/root/.local/share/pnpm/store
 
 # ── Stage 1c: production dependencies ──────────────────────────────
@@ -243,7 +243,7 @@ COPY --from=builder /app/apps/ui/dist/client/assets /assets
 FROM node:24.22.1-alpine
 ENV npm_config_package_import_method=copy UV_USE_IO_URING=0 npm_config_network_concurrency=4 npm_config_fetch_retries=5 npm_config_fetch_timeout=300000
 RUN apk --no-cache add curl openssl bash
-RUN npm install -g pnpm@12.6.0 && npm cache clean --force
+RUN npm install -g pnpm@12.10.1 && npm cache clean --force
 
 COPY --from=builder /usr/local/bin/goose /usr/local/bin/goose
 # The scenario SDK opens a voice worker's quick tunnel with a bare `cloudflared` spawn, so the

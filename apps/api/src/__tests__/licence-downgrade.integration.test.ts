@@ -122,7 +122,7 @@ describe.skipIf(!stores)("given an Enterprise organization whose licence is repl
     const where = { organizationId };
     const [members, roles, groups, tokens] = await Promise.all([
       prisma.organizationUser.findMany({ where, select: { userId: true, role: true } }),
-      prisma.customRole.count({ where: { ...where, name: roleName } }),
+      prisma.role.count({ where: { ...where, name: roleName, deletedAt: null } }),
       prisma.group.count({ where }),
       prisma.scimToken.count({ where }),
     ]);
@@ -184,8 +184,14 @@ describe.skipIf(!stores)("given an Enterprise organization whose licence is repl
         },
       });
     }
-    await prisma.customRole.create({
-      data: { organizationId, name: roleName, permissions: ["project:view"] },
+    await prisma.role.create({
+      data: {
+        id: `role-downgrade-${ns}`,
+        organizationId,
+        name: roleName,
+        permissions: ["project:view"],
+        occurredAt: new Date(),
+      },
     });
     await prisma.group.create({
       data: { organizationId, name: `Reviewers ${ns}`, slug: `reviewers-${ns}` },
@@ -198,16 +204,14 @@ describe.skipIf(!stores)("given an Enterprise organization whose licence is repl
         description: `Directory ${ns}`,
       },
     });
-    api = await bootLiveApi({ environment: { LANGWATCH_LICENSE_PUBLIC_KEY: keys.publicKey } });
   }, 240_000);
 
   afterAll(async () => {
-    await api?.close();
     if (organizationId) {
       const where = { organizationId };
       await prisma.scimToken.deleteMany({ where });
       await prisma.group.deleteMany({ where });
-      await prisma.customRole.deleteMany({ where });
+      await prisma.role.deleteMany({ where });
       await prisma.grant.deleteMany({ where });
       await prisma.systemMigrationTenantState.deleteMany({ where: { tenantId: organizationId } });
       await prisma.apiKey.deleteMany({ where });
@@ -218,68 +222,113 @@ describe.skipIf(!stores)("given an Enterprise organization whose licence is repl
     await connection?.closeOnce();
   });
 
-  describe("when the licence is replaced by an Enterprise licence for 1 full seat", () => {
-    /** @scenario "A licence for fewer seats than are in use keeps every member" */
-    it("keeps all three members with their roles and still answers the organization", async () => {
-      await replaceLicence(
-        signedLicense({ privateKey: keys.privateKey, type: "ENTERPRISE", maxMembers: 1 }),
-      );
+  function serveDeployment(mode: "cloud" | "self-hosted") {
+    beforeAll(async () => {
+      api = await bootLiveApi({
+        environment: {
+          IS_SAAS: mode === "cloud" ? "true" : "false",
+          LANGWATCH_LICENSE_PUBLIC_KEY: keys.publicKey,
+        },
+      });
+    }, 240_000);
+    afterAll(async () => {
+      await api?.close();
+    });
+  }
 
-      const answered = await ask("/api/organization");
+  describe("given the fork's self-hosted plan", () => {
+    serveDeployment("self-hosted");
 
-      expect(answered.status).toBe(200);
-      expect((await storedState()).roles).toEqual(["ADMIN", "MEMBER", "MEMBER"]);
+    /** @scenario "自托管组织替换或移除许可证后仍能管理原有目录" */
+    it("retains the directory and requires authentication through both changes", async () => {
+      const pro = signedLicense({ privateKey: keys.privateKey, type: "PRO", maxMembers: 1 });
+      for (const license of [pro, null]) {
+        await replaceLicence(license);
+        const responses = new Map<string, string>();
+        for (const path of ["/api/organization", ...ENTERPRISE_PATHS]) {
+          const anonymous = await api.fetch(path);
+          expect(anonymous.status, path).toBe(401);
+          const granted = await ask(path);
+          expect(granted.status, path).toBe(200);
+          responses.set(path, granted.text);
+        }
+        expect(responses.get("/api/roles")).toContain(roleName);
+        expect(await storedState()).toEqual({
+          roles: ["ADMIN", "MEMBER", "MEMBER"],
+          customRoles: 1,
+          groups: 1,
+          tokens: 1,
+        });
+      }
     });
   });
 
-  describe("when the licence is replaced by a Pro licence", () => {
-    /** @scenario "A lower plan refuses the Enterprise management APIs with the feature asked for" */
-    it("refuses every Enterprise management API by code", async () => {
-      await replaceLicence(
-        signedLicense({ privateKey: keys.privateKey, type: "PRO", maxMembers: 100 }),
-      );
+  describe("when the plan follows the organization's licence", () => {
+    serveDeployment("cloud");
 
-      await expectEnterpriseSurfacesRefused();
-    });
+    describe("when the licence is replaced by an Enterprise licence for 1 full seat", () => {
+      /** @scenario "A licence for fewer seats than are in use keeps every member" */
+      it("keeps all three members with their roles and still answers the organization", async () => {
+        await replaceLicence(
+          signedLicense({ privateKey: keys.privateKey, type: "ENTERPRISE", maxMembers: 1 }),
+        );
 
-    /** @scenario "A lower plan deletes no member, custom role, group or SCIM token" */
-    it("keeps every member, the custom role, the group and the SCIM token", async () => {
-      await replaceLicence(
-        signedLicense({ privateKey: keys.privateKey, type: "PRO", maxMembers: 100 }),
-      );
-      await ask("/api/roles");
+        const answered = await ask("/api/organization");
 
-      expect(await storedState()).toEqual({
-        roles: ["ADMIN", "MEMBER", "MEMBER"],
-        customRoles: 1,
-        groups: 1,
-        tokens: 1,
+        expect(answered.status).toBe(200);
+        expect((await storedState()).roles).toEqual(["ADMIN", "MEMBER", "MEMBER"]);
       });
     });
-  });
 
-  describe("when the Enterprise licence is restored after a Pro licence", () => {
-    /** @scenario "Restoring the Enterprise licence answers the custom role again" */
-    it("answers the roles API with the custom role", async () => {
-      await replaceLicence(
-        signedLicense({ privateKey: keys.privateKey, type: "PRO", maxMembers: 100 }),
-      );
-      await ask("/api/roles");
-      await replaceLicence(enterprise);
+    describe("when the licence is replaced by a Pro licence", () => {
+      /** @scenario "A lower plan refuses the Enterprise management APIs with the feature asked for" */
+      it("refuses every Enterprise management API by code", async () => {
+        await replaceLicence(
+          signedLicense({ privateKey: keys.privateKey, type: "PRO", maxMembers: 100 }),
+        );
 
-      const restored = await ask("/api/roles");
+        await expectEnterpriseSurfacesRefused();
+      });
 
-      expect(restored.status).toBe(200);
-      expect(restored.text).toContain(roleName);
+      /** @scenario "A lower plan deletes no member, custom role, group or SCIM token" */
+      it("keeps every member, the custom role, the group and the SCIM token", async () => {
+        await replaceLicence(
+          signedLicense({ privateKey: keys.privateKey, type: "PRO", maxMembers: 100 }),
+        );
+        await ask("/api/roles");
+
+        expect(await storedState()).toEqual({
+          roles: ["ADMIN", "MEMBER", "MEMBER"],
+          customRoles: 1,
+          groups: 1,
+          tokens: 1,
+        });
+      });
     });
-  });
 
-  describe("when the licence is removed", () => {
-    /** @scenario "Removing the licence refuses the same APIs" */
-    it("refuses every Enterprise management API by code", async () => {
-      await replaceLicence(null);
+    describe("when the Enterprise licence is restored after a Pro licence", () => {
+      /** @scenario "Restoring the Enterprise licence answers the custom role again" */
+      it("answers the roles API with the custom role", async () => {
+        await replaceLicence(
+          signedLicense({ privateKey: keys.privateKey, type: "PRO", maxMembers: 100 }),
+        );
+        await ask("/api/roles");
+        await replaceLicence(enterprise);
 
-      await expectEnterpriseSurfacesRefused();
+        const restored = await ask("/api/roles");
+
+        expect(restored.status).toBe(200);
+        expect(restored.text).toContain(roleName);
+      });
+    });
+
+    describe("when the licence is removed", () => {
+      /** @scenario "Removing the licence refuses the same APIs" */
+      it("refuses every Enterprise management API by code", async () => {
+        await replaceLicence(null);
+
+        await expectEnterpriseSurfacesRefused();
+      });
     });
   });
 });

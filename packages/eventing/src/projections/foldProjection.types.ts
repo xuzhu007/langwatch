@@ -129,6 +129,11 @@ export interface FoldProjectionOptions<E extends Event = Event> {
   // Re-fold aggregate history for out-of-order events; set false when apply
   // is order-insensitive (sum, counter) and commutes on event data not arrival order.
   refoldOnOutOfOrder?: boolean;
+  // Every copy sent under one idempotency key is folded, not only the first: a batch and a rebuild
+  // in the order the log accepted them, live jobs as they arrive. Needs `eventOrdering:
+  // "acceptedAt"` and an apply that tells an older copy arriving late and changes nothing for a
+  // repeated one. The log merges one week's copies into the last accepted, never across weeks.
+  lastCopyWins?: boolean;
   // Keyed folds can't rebuild from one aggregate, so a missed hand-off retires dead.
   // True re-sends the single event onto the live lane instead: only safe when applying
   // an event twice changes nothing. Ignored for unkeyed folds, which always rebuild.
@@ -163,6 +168,12 @@ export interface FoldProjectionStore<State> {
 
   /** The folded state for an aggregate, or `empty` when nothing has been folded yet. */
   get: (aggregateId: string, context: ProjectionStoreContext) => Promise<FoldStateRead<State>>;
+
+  /**
+   * Deletes an aggregate's folded state, for a rebuild that finds no events left (ADR-217 §12).
+   * Optional: a store without it refuses such a rebuild by name. Deleting no row is not an error.
+   */
+  delete?: (aggregateId: string, context: ProjectionStoreContext) => Promise<void>;
 
   // Retrieves state with ids of already-folded events for redelivery dedup.
   // Executor prefers this over get() so dedup survives cache loss.

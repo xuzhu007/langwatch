@@ -2,6 +2,7 @@
  * Which ClickHouse a LangWatchQL statement runs on, and as whom. The executors are the real ones
  * over a recorded driver, so the claim covers what the driver is handed.
  * @see specs/lwql/api.feature
+ * @see specs/lwql/isolation.feature
  */
 import {
   PrivateRouteUnavailableError,
@@ -9,9 +10,15 @@ import {
   TenantScopeError,
 } from "@langwatch/clickhouse-client";
 import { HandledError } from "@langwatch/handled-error";
+import { privateRouteNameOf } from "@langwatch/process-stores";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { privateReaderOf } from "../../../rules/lwql-private-reader.rules.ts";
+import {
+  parsePrivateReaderPasswords,
+  privateReaderLookupOf,
+  privateReaderNameOf,
+  privateReaderOf,
+} from "../../../rules/lwql-private-reader.rules.ts";
 import {
   type LangWatchQLConnection,
   type LangWatchQLExecutionResult,
@@ -19,6 +26,10 @@ import {
 } from "../../langwatch-ql-executor.repository.ts";
 import { ClickHouseLangWatchQLExecutorRepository } from "../clickhouse.langwatch-ql-executor.repository.ts";
 import { RoutedLangWatchQLExecutorRepository } from "../clickhouse.langwatch-ql-routed-executor.repository.ts";
+
+/** The rules' parse with the private families' own name split, as every caller passes. */
+const readerPasswordsOf = (source: Record<string, string | undefined>) =>
+  parsePrivateReaderPasswords({ source, nameOf: privateRouteNameOf });
 
 const TEST_READER = ({ organizationId }: { organizationId: string }) =>
   privateReaderOf({ keyPepper: "test-pepper", organizationId });
@@ -216,7 +227,7 @@ describe("given a statement over an organization with a private ClickHouse", () 
       (error: unknown) => error,
     )) as HandledError;
 
-    expect(refusal).toMatchObject({ code: "lwql_unavailable" });
+    expect(refusal).toMatchObject({ code: "lwql_unavailable", retryable: false });
     expect(refusal.reasons.map((r) => r.message)).toEqual(["no database"]);
     expect(shared.query).not.toHaveBeenCalled();
     expect(privateDrivers()).toEqual([]);
@@ -324,6 +335,7 @@ describe("given an organization recorded as private whose route is missing", () 
     await expect(run(["project-labelled"])).rejects.toMatchObject({
       code: "lwql_unavailable",
       message: "LangWatchQL is not available for this organization's ClickHouse.",
+      retryable: false,
     });
     expect(shared.query).not.toHaveBeenCalled();
     expect(privateDrivers()).toEqual([]);
@@ -338,6 +350,7 @@ describe("given a statement over projects of two organizations", () => {
     await expect(run(["project-private", "project-shared"])).rejects.toMatchObject({
       code: "lwql_unavailable",
       message: "LangWatchQL is not available for this organization's ClickHouse.",
+      retryable: false,
     });
     expect(shared.query).not.toHaveBeenCalled();
     expect(privateDrivers()).toEqual([]);
@@ -364,8 +377,22 @@ describe("given a private ClickHouse where LangWatchQL is not set up", () => {
     expect(refusal).toMatchObject({
       code: "lwql_unavailable",
       message: "LangWatchQL is not set up on this organization's ClickHouse yet.",
+      retryable: false,
     });
     expect((refusal as Error).message).not.toMatch(/private\.invalid|route-user|route-password/);
+    await executor.close();
+  });
+
+  /** @scenario "A private ClickHouse whose rendered reader is not loaded yet stays refused as not provisioned" */
+  it("refuses the derived reader's login as not set up while the server does not know it", async () => {
+    const { executor, run } = fixture();
+    await run(["project-private"]);
+    privateDrivers()[0]?.query.mockRejectedValueOnce(serverError("192", "UNKNOWN_USER"));
+
+    await expect(run(["project-private"])).rejects.toMatchObject({
+      code: "lwql_unavailable",
+      message: "LangWatchQL is not set up on this organization's ClickHouse yet.",
+    });
     await executor.close();
   });
 
@@ -464,6 +491,55 @@ describe("given a deployment with no key pepper to derive a private reader from"
     expect(built).toEqual(["shared"]);
     expect(privateDrivers()).toEqual([]);
     expect(shared?.query).not.toHaveBeenCalled();
+  });
+});
+
+describe("given an organization with its own reader password and no key pepper", () => {
+  const OWN_PASSWORD = "fake-own-reader-password-0123456789";
+  const lookup = () =>
+    privateReaderLookupOf({
+      passwords: readerPasswordsOf({
+        "LWQL_PRIVATE_READER_PASSWORD__acme__org-private": OWN_PASSWORD,
+      }),
+      keyPepper: undefined,
+      onFallback: () => undefined,
+    });
+
+  /** @scenario "A private ClickHouse's reader signs in with the instance's own password where one is set" */
+  it("signs in to the private ClickHouse as the organization's reader with that password", async () => {
+    const executor = RoutedLangWatchQLExecutorRepository.create({
+      privateReader: lookup(),
+      connection: SHARED,
+      route: routeOf,
+      createExecutor: (input) => ClickHouseLangWatchQLExecutorRepository.create(input),
+    });
+
+    await runOn({ executor, tenantIds: ["project-private"] });
+
+    const [isolated] = privateDrivers();
+    expect(isolated?.config).toMatchObject({
+      url: "https://private.invalid:8443",
+      username: privateReaderNameOf({ organizationId: "org-private" }).username,
+      password: OWN_PASSWORD,
+    });
+  });
+
+  /** @scenario "A private route with no key pepper to derive a reader from is refused" */
+  it("refuses another private organization without a password of its own", async () => {
+    const executor = RoutedLangWatchQLExecutorRepository.create({
+      privateReader: lookup(),
+      connection: SHARED,
+      route: routeOf,
+      createExecutor: (input) => ClickHouseLangWatchQLExecutorRepository.create(input),
+    });
+
+    const refusal = (await runOn({ executor, tenantIds: ["project-second-private"] }).catch(
+      (error: unknown) => error,
+    )) as HandledError;
+
+    expect(refusal).toMatchObject({ code: "lwql_unavailable" });
+    expect(refusal.reasons.map((r) => r.message)).toEqual(["no private reader"]);
+    expect(privateDrivers()).toEqual([]);
   });
 });
 
@@ -625,5 +701,93 @@ describe("given a private route whose path is not a plain ClickHouse database na
     await run();
 
     expect(privateDrivers()[0]?.config).toMatchObject({ database: "acme_db" });
+  });
+});
+
+describe("given an organisation whose own server holds a pushed key map", () => {
+  const routedWith = (mode: "pushed" | "postgres") =>
+    RoutedLangWatchQLExecutorRepository.create({
+      privateReader: TEST_READER,
+      connection: SHARED,
+      route: routeOf,
+      createExecutor: (input) => ClickHouseLangWatchQLExecutorRepository.create(input),
+      keyMapModeOf: () => ({ kind: "mode", mode }),
+    });
+
+  describe("when a statement over its projects is routed and run", () => {
+    /** @scenario "The key-map check is added in one place, and only for a pushed placement" */
+    it("names the organisation's capability domain and hands the driver the cross-joined check", async () => {
+      const executor = routedWith("pushed");
+
+      const route = await executor.resolveRoute({ tenantIds: ["project-private"] });
+      await route.executor.execute({
+        sql: "SELECT 1",
+        tenantCapability: "ab12",
+        projectIds: ["project-private"],
+      });
+
+      expect(route.capabilityDomain).toEqual({
+        kind: "organisation",
+        organizationId: "org-private",
+      });
+      const [isolated] = privateDrivers();
+      if (isolated === undefined) throw new Error("no private driver was built");
+      const [request] = isolated.query.mock.calls[0] as [
+        { query: string; query_params?: Record<string, unknown> },
+      ];
+      expect(request.query).toContain("CROSS JOIN (");
+      expect(request.query).toContain("FROM acme_db.lwql_project_keys");
+      expect(request.query_params).toEqual({
+        lwql_guard_projects: ["project-private"],
+        lwql_guard_count: 1,
+      });
+    });
+  });
+
+  describe("when the same organisation is in postgres mode, or the run is on the shared server", () => {
+    /** @scenario "The key-map check is added in one place, and only for a pushed placement" */
+    /** @scenario "Shared and postgres-mode runs are unchanged" */
+    it("names the plain domain and hands no driver the check", async () => {
+      const postgres = routedWith("postgres");
+      const pushed = routedWith("pushed");
+
+      const privateRun = await postgres.resolveRoute({ tenantIds: ["project-private"] });
+      await privateRun.executor.execute({
+        sql: "SELECT 1",
+        tenantCapability: "ab12",
+        projectIds: ["project-private"],
+      });
+      const sharedRun = await pushed.resolveRoute({ tenantIds: ["project-shared"] });
+      await sharedRun.executor.execute({
+        sql: "SELECT 1",
+        tenantCapability: "ab12",
+        projectIds: ["project-shared"],
+      });
+
+      expect(privateRun.capabilityDomain).toEqual({ kind: "plain" });
+      expect(sharedRun.capabilityDomain).toEqual({ kind: "plain" });
+      const sent = drivers.flatMap((driver) =>
+        driver.query.mock.calls.map(([request]) => (request as { query: string }).query),
+      );
+      expect(sent).toHaveLength(2);
+      for (const query of sent) expect(query).not.toContain("CROSS JOIN");
+    });
+  });
+
+  describe("when its key map mode is unreadable", () => {
+    it("refuses the route lwql_unavailable before any driver is built for it", async () => {
+      const executor = RoutedLangWatchQLExecutorRepository.create({
+        privateReader: TEST_READER,
+        connection: SHARED,
+        route: routeOf,
+        createExecutor: (input) => ClickHouseLangWatchQLExecutorRepository.create(input),
+        keyMapModeOf: () => ({ kind: "refused", variables: ["LWQL_PRIVATE_KEY_MAP__a__org"] }),
+      });
+
+      await expect(executor.resolveRoute({ tenantIds: ["project-private"] })).rejects.toMatchObject(
+        { code: "lwql_unavailable", retryable: false },
+      );
+      expect(privateDrivers()).toEqual([]);
+    });
   });
 });

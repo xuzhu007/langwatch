@@ -1,95 +1,30 @@
-import { test } from "../test.ts";
-import {
-  givenIAmOnTheEvaluationsPage,
-  whenICreateNewExperiment,
-  whenIClickAddTarget,
-  whenISelectAgentTargetType,
-  whenIClickNewAgent,
-  whenISelectHTTPAgentType,
-  whenIConfigureHTTPAgent,
-  whenIClickCreateAgent,
-  whenIAddDatasetRow,
-  whenIAddExactMatchEvaluator,
-  whenIClickEvaluate,
-  whenIWaitForEvaluationComplete,
-  whenIModifyDatasetRowInput,
-  whenIClickPlayButtonOnCell,
-  thenOnlyRowShowsLoading,
-  thenOtherRowsRemainUnchanged,
-  thenCellShowsOutput,
-  thenEvaluatorShowsFailForRow,
-  thenTargetHeaderShowsPassRate,
-} from "./steps";
+/** Spec: specs/experiments-v3/http-agent-support.feature */
+import { expect } from "../test";
+import { editCell, expectResult, runExperiment, targetCell, test } from "./steps";
 
-/**
- * Feature: HTTP Agent Support in Evaluations V3
- * Source: specs/evaluations-v3/http-agent-support.feature
- * Test Plan: dev/tests/agentic-e2e/plans/http-agent-evaluations.plan.md
- */
 test.describe("Single Cell Re-execution", () => {
-  // fixme: blocked on missing testids — spreadsheet-cell, cell-play-button, save-agent-button
-  // are not yet present in the app source. Re-enable when testids are added to the evaluations
-  // workbench spreadsheet component. Tracked in #1811.
-  test.fixme();
-  /**
-   * Scenario: Single cell re-execution for HTTP agent
-   * (http-agent-support.feature lines 233-238, Suite 2 Test 2).
-   */
-  test("re-execute single cell via play button", async ({ page }) => {
-    // Setup: Create evaluation with HTTP agent (same as previous test)
-    await givenIAmOnTheEvaluationsPage(page);
-    await whenICreateNewExperiment(page);
-    await whenIClickAddTarget(page);
-    await whenISelectAgentTargetType(page);
-    await whenIClickNewAgent(page);
-    await whenISelectHTTPAgentType(page);
-    await whenIConfigureHTTPAgent(page, {
-      name: "Echo API Agent",
-      method: "POST",
-      url: "https://httpbin.org/post",
-      bodyTemplate: '{"data": "{{input}}"}',
-      outputPath: "$.json.data",
-    });
-    await whenIClickCreateAgent(page);
+  test.setTimeout(150_000);
 
-    // Add dataset rows
-    await whenIAddDatasetRow(page, 0, "hello", "hello");
-    await whenIAddDatasetRow(page, 1, "world", "world");
-    await whenIAddDatasetRow(page, 2, "test123", "test123");
+  // @scenario "Single cell re-execution for HTTP agent"
+  test("re-evaluates only the changed row and refreshes the pass rate", async ({ page, echo }) => {
+    await runExperiment(page, echo);
+    const otherRows = () => Promise.all([0, 2].map((row) => targetCell(page, row).innerText()));
+    const previous = await otherRows();
+    await editCell(page, 1, "input", "modified");
+    const cell = targetCell(page, 1);
+    await cell.hover();
+    await cell.getByTestId(/^run-cell-/).click();
+    await expect.poll(() => echo.calls.slice(3), { timeout: 20_000 }).toEqual(["modified"]);
+    await expect(page.getByTestId("run-evaluation-button")).toHaveText("Stop");
+    await expect(cell).not.toContainText("world");
+    expect(await otherRows()).toEqual(previous);
+    echo.release();
 
-    // Add evaluator
-    await whenIAddExactMatchEvaluator(page);
-
-    // Run initial evaluation
-    await whenIClickEvaluate(page);
-    await whenIWaitForEvaluationComplete(page, 3);
-
-    // Given I have HTTP agent results from a previous run
-    // (Results now exist from the evaluation above)
-
-    // When I modify row 1 input from "world" to "modified"
-    await whenIModifyDatasetRowInput(page, 1, "modified");
-
-    // And I hover over target cell in row 1
-    // And I click the play button on the cell
-    await whenIClickPlayButtonOnCell(page, 1, "Echo API Agent");
-
-    // Then only row 1 shows loading skeleton during execution
-    await thenOnlyRowShowsLoading(page, 1);
-
-    // Wait for execution to complete
-    await whenIWaitForEvaluationComplete(page, 1);
-
-    // And rows 0 and 2 remain unchanged
-    await thenOtherRowsRemainUnchanged(page, [0, 2], "Echo API Agent", ["hello", "test123"]);
-
-    // And row 1 target cell now shows "modified"
-    await thenCellShowsOutput(page, 1, "Echo API Agent", "modified");
-
-    // And row 1 evaluator fails (output "modified" != expected "world")
-    await thenEvaluatorShowsFailForRow(page, 1, "exact_match");
-
-    // And aggregate stats update to 2/3 pass rate
-    await thenTargetHeaderShowsPassRate(page, /66%|2\/3/);
+    await expect(page.getByTestId("run-evaluation-button")).toHaveText("Run", { timeout: 30_000 });
+    await expect(cell.getByText("modified", { exact: true })).toBeVisible();
+    await expectResult(page, 1, "Failed");
+    expect(await otherRows()).toEqual(previous);
+    expect(echo.calls.slice(3)).toEqual(["modified"]);
+    await expect(page.getByTestId("target-summary")).toContainText("67%");
   });
 });

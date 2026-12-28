@@ -5,13 +5,17 @@ import type { MonitorSummary } from "@langwatch/monitor-contract";
 import { createLogger } from "@langwatch/observability";
 import { spanSchema } from "@langwatch/otlp/trace-request";
 import {
+  BLANK_TRACE_ID_SKIPPED,
   MAX_PROCESSED_SPANS,
+  originResolvedEventDataSchema,
   passesTraceEventGuards,
   passesTraceOriginGuards,
   SPAN_RECEIVED_EVENT_TYPE,
   SYNTHETIC_TRACE_SPAN_NAMES,
+  traceAddressingOf,
   type TraceSummaryData,
   type TraceSummaryLookupInput,
+  withResolvedOrigin,
 } from "@langwatch/trace-contract";
 import { z } from "zod";
 
@@ -19,6 +23,7 @@ import type {
   EvaluationLoopBlockReason,
   EvaluationLoopMetrics,
 } from "../features/execution/services/evaluation-loop-metrics.service.ts";
+import { buildTraceEvaluationFields } from "../rules/evaluation-trace-fields.rules.ts";
 
 /** Main's 30s quiet window per trace, before the trace's monitors are offered it. */
 export const TRACE_EVALUATION_TRIGGER_SETTLE_MS = 30_000;
@@ -34,14 +39,19 @@ export const traceEvaluationTriggerSpanSchema = z.object({
   span: spanSchema.pick({ name: true, attributes: true }),
 });
 
-/** origin_resolved carries nothing the trigger reads; the fold has the origin. */
-export const traceEvaluationTriggerOriginSchema = z.object({});
+/** origin_resolved's origin: the trigger can run before the summary has folded it. */
+export const traceEvaluationTriggerOriginSchema = originResolvedEventDataSchema.pick({
+  origin: true,
+});
 
-/** The trace event in front of the trigger: its type, instant and, for a span, its attributes. */
+/** The trace event in front of the trigger: its instants, span attributes and resolved origin. */
 interface TraceEvaluationTriggerEvent {
   type: string;
   occurredAt: number;
+  /** When trace appended the event; staleness is judged by it (a late origin is back-dated). */
+  createdAt?: number;
   spanAttributes?: { key: string; value: unknown }[];
+  origin?: string;
 }
 
 interface TraceEvaluationTriggerDeps {
@@ -88,34 +98,60 @@ export function createTraceEvaluationTrigger(deps: TraceEvaluationTriggerDeps): 
   deliveryAttempt?: number;
 }) => Promise<void> {
   return async ({ tenantId, traceId, event, deliveryAttempt }) => {
-    // Replayed history is ineligible even if its summary is outside the lookup window.
+    const addressing = traceAddressingOf({
+      traceId,
+      tenantId,
+      consumer:
+        event.type === SPAN_RECEIVED_EVENT_TYPE
+          ? "evaluation_processing.traceEvaluationTrigger"
+          : "evaluation_processing.traceOriginEvaluationTrigger",
+    });
+    if (!addressing.addresses) {
+      logger.warn(addressing.skip, BLANK_TRACE_ID_SKIPPED);
+      return;
+    }
     if (!passesTraceEventGuards(event)) return;
     // Anchored on the event's own time; a full miss reads 32 days once, so retries stay cheap.
-    const foldState = await deps.findSummary({
+    const folded = await deps.findSummary({
       projectId: tenantId,
       traceId,
       occurredAtMs: event.occurredAt,
     });
-    if (!foldState) {
-      // Bounded: unbounded retries once blocked a queue group per trace whose summary never folds.
-      const attempt = deliveryAttempt ?? 1;
-      if (attempt < TRACE_EVALUATION_TRIGGER_SUMMARY_ATTEMPTS) {
-        throw new Error(
-          `Trace has no folded summary yet (attempt ${attempt}); retrying the evaluation trigger`,
-        );
-      }
-      logger.warn(
-        { tenantId, observedTraceId: traceId, eventType: event.type, deliveryAttempt },
-        "Skipping evaluation dispatch: trace has no folded summary after the settle window and its retries",
-      );
+    if (!folded) {
+      retryOrSkipMissingSummary({ tenantId, traceId, eventType: event.type, deliveryAttempt });
       return;
     }
+    const foldState = withResolvedOrigin(folded, event.origin);
     if (!passesTraceOriginGuards(event, foldState)) return;
     if (hasReachedProcessingCap({ tenantId, traceId, foldState })) return;
     if (await causalityLoopGuardFired({ deps, event, foldState, tenantId, traceId })) return;
 
     await dispatchEvaluations({ deps, tenantId, traceId, foldState, occurredAt: event.occurredAt });
   };
+}
+
+function retryOrSkipMissingSummary({
+  tenantId,
+  traceId,
+  eventType,
+  deliveryAttempt,
+}: {
+  tenantId: string;
+  traceId: string;
+  eventType: string;
+  deliveryAttempt: number | undefined;
+}): void {
+  // Bounded: unbounded retries once blocked a queue group per trace whose summary never folds.
+  const attempt = deliveryAttempt ?? 1;
+  if (attempt < TRACE_EVALUATION_TRIGGER_SUMMARY_ATTEMPTS) {
+    throw new Error(
+      `Trace has no folded summary yet (attempt ${attempt}); retrying the evaluation trigger`,
+    );
+  }
+  logger.warn(
+    { tenantId, observedTraceId: traceId, eventType, deliveryAttempt },
+    "Skipping evaluation dispatch: trace has no folded summary after the settle window and its retries",
+  );
 }
 
 /** Oversized-trace guard: skips eval past MAX_PROCESSED_SPANS. Keeps data, drops work only. */
@@ -229,31 +265,6 @@ function extractCausalityDepthFromOtlpAttrs(
   return 0;
 }
 
-/** The trace-derived fields every monitor's command payload shares. */
-function buildTraceEvaluationFields(foldState: TraceSummaryData) {
-  const attrs = foldState.attributes ?? {};
-  return {
-    threadId: attrs["gen_ai.conversation.id"],
-    userId: attrs["langwatch.user_id"],
-    customerId: attrs["langwatch.customer_id"],
-    labels: parseLabels(attrs["langwatch.labels"]),
-    origin: attrs["langwatch.origin"],
-    hasError: foldState.containsErrorStatus,
-    promptIds: parseLabels(attrs["langwatch.prompt_ids"]),
-    topicId: foldState.topicId ?? undefined,
-    subTopicId: foldState.subTopicId ?? undefined,
-    spanModels: foldState.models.length > 0 ? foldState.models : undefined,
-    customMetadata: extractCustomMetadata(attrs),
-    computedInput: foldState.computedInput ?? undefined,
-    computedOutput: foldState.computedOutput ?? undefined,
-    // Last span end: span-seeded start plus wall-clock duration; none before a span is folded
-    spanEndedAt:
-      foldState.occurredAt > 0
-        ? foldState.occurredAt + Math.max(0, foldState.totalDurationMs)
-        : undefined,
-  };
-}
-
 async function dispatchEvaluations({
   deps,
   tenantId,
@@ -305,44 +316,4 @@ async function dispatchEvaluations({
     { tenantId, traceId, monitorCount: monitors.length },
     "Sent executeEvaluation commands for trace",
   );
-}
-
-function parseLabels(labelsJson: string | undefined): string[] | undefined {
-  if (!labelsJson) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(labelsJson);
-    if (Array.isArray(parsed)) return parsed.filter((l): l is string => typeof l === "string");
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
-const RESERVED_METADATA_PREFIXES = [
-  "langwatch.",
-  "gen_ai.",
-  "metadata.sdk_",
-  "metadata.telemetry_",
-];
-const RESERVED_METADATA_KEYS = new Set([
-  "metadata.thread_id",
-  "metadata.user_id",
-  "metadata.customer_id",
-  "metadata.labels",
-  "metadata.prompt_ids",
-  "metadata.topic_id",
-  "metadata.subtopic_id",
-]);
-
-/** `metadata.*` attributes (reserved keys excluded), keyed without the prefix. */
-function extractCustomMetadata(attrs: Record<string, string>): Record<string, string> | undefined {
-  const result: Record<string, string> = {};
-  for (const [key, value] of Object.entries(attrs)) {
-    if (!key.startsWith("metadata.")) continue;
-    if (RESERVED_METADATA_KEYS.has(key)) continue;
-    if (RESERVED_METADATA_PREFIXES.some((p) => key.startsWith(p))) continue;
-    const customKey = key.slice("metadata.".length);
-    if (customKey) result[customKey] = value;
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
 }

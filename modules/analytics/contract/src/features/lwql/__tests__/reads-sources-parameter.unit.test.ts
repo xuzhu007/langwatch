@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { readsSourcesParameter } from "../analytics.lwql-time-window.ts";
+import { lwqlExecutedText, readsSourcesParameter } from "../analytics.lwql-time-window.ts";
 
 const reading = (placeholder: string) =>
   `SELECT count() FROM trace_metrics WHERE Source IN ${placeholder}`;
@@ -31,5 +31,23 @@ describe("readsSourcesParameter", () => {
     expect(
       readsSourcesParameter(reading("{dashboard_context_sources:Array(Nullable(String))}")),
     ).toBe(false);
+  });
+
+  /** @scenario "AC204c Sources: a placeholder only in a comment or a literal does not count as reading the parameter" */
+  it("keeps the expression after quoted text and comments containing each other's delimiters", () => {
+    const sources = "{dashboard_context_sources:Array(String)}";
+    const expression =
+      "SELECT 'it''s -- /*', 'a\\'b'/* ' -- */ -- ' /*\nFROM trace_metrics WHERE Source IN ";
+    expect(lwqlExecutedText(expression + sources)).toBe(
+      "SELECT '', ''   \nFROM trace_metrics WHERE Source IN " + sources,
+    );
+    expect(readsSourcesParameter("SELECT 'a''" + sources + "'")).toBe(false);
+  });
+
+  /** @scenario "AC204c Sources: a placeholder only in a comment or a literal does not count as reading the parameter" */
+  it("keeps the tail inside an unfinished comment or literal while a query is being edited", () => {
+    const sources = "{dashboard_context_sources:Array(String)}";
+    expect(readsSourcesParameter("SELECT 1 " + "/* draft ".repeat(128) + sources)).toBe(false);
+    expect(readsSourcesParameter("SELECT 'draft " + sources)).toBe(false);
   });
 });

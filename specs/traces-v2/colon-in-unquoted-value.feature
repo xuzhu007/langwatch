@@ -20,3 +20,10 @@ Feature: 未加引号的筛选值中包含冒号
     When 用户搜索 "(label:team:a OR label:team:b*) AND NOT status:error"
     Then 每个标签条件的值都保留冒号
     And 引号、范围和比较写法的解析结果不变
+
+  @unit @regression
+  Scenario: 同一查询里的冒号和英文撇号均保留原值
+    When 用户搜索 "label:team:Bob's" 或同时筛选 "label:team:ops AND name:Bob's"
+    Then 筛选值中的冒号和撇号均按原文匹配
+    And 查询中原有的私用区字符和其 Unicode 转义不会被替换成标点
+    And ClickHouse 查询与内存匹配结果和加双引号的写法一致

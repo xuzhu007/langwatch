@@ -116,7 +116,7 @@ Feature: HTTP Agent Support in Evaluations V3
   # End-to-End
   # ============================================================================
 
-  @e2e @unimplemented
+  @e2e
   Scenario: Full evaluation run with HTTP agent target
     Given I have an HTTP agent target pointing to a mock endpoint
     And the mock endpoint echoes the input
@@ -127,7 +127,7 @@ Feature: HTTP Agent Support in Evaluations V3
     And evaluator results appear in the spreadsheet
     And aggregate pass rate is shown in the target header
 
-  @e2e @unimplemented
+  @e2e
   Scenario: Single cell re-execution for HTTP agent
     Given I have HTTP agent results from a previous run
     When I click the play button on a specific cell

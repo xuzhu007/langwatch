@@ -4,10 +4,15 @@ import {
   DEFAULT_DASHBOARD_HOME_PRODUCT,
   type DashboardHomeProduct,
   type DashboardScope,
+  type DashboardSidebarPlacement,
   type DashboardStar,
   type StarredDashboard,
 } from "@langwatch/dashboard-contract";
 
+import {
+  sidebarColumnOf,
+  sidebarPlacementRows,
+} from "../../rules/sidebar-placement-column.rules.ts";
 import { starredBoardRow } from "../../rules/starred-board-row.rules.ts";
 import type {
   BoardReach,
@@ -16,6 +21,10 @@ import type {
   BoardSummaryRecord,
   BoardUpdate,
   MemberStars,
+  ProductSidebar,
+  SidebarOrderKey,
+  SidebarPlacementKey,
+  SidebarPlacementRow,
 } from "../board.repository.ts";
 import { MemoryDashboardDatabase, type StoredFavourite } from "./memory.dashboard.database.ts";
 
@@ -135,6 +144,23 @@ export class MemoryBoardRepository implements BoardRepository {
     );
   }
 
+  async findStarredBoardIdsInProjects(input: {
+    userId: string;
+    projectIds: readonly string[];
+  }): Promise<string[]> {
+    return (
+      this.#database.favourites
+        .filter(
+          (row) =>
+            row.userId === input.userId &&
+            input.projectIds.includes(row.projectId) &&
+            row.dashboardId !== null,
+        )
+        // The table keeps stars in the order they were made, so the oldest comes first.
+        .flatMap((row) => (row.dashboardId === null ? [] : [row.dashboardId]))
+    );
+  }
+
   async addStar(input: {
     projectId: string;
     userId: string;
@@ -169,6 +195,50 @@ export class MemoryBoardRepository implements BoardRepository {
     for (const [position, star] of input.stars.entries()) {
       const favourite = this.#favourite({ ...input, star });
       if (favourite) favourite.position = position;
+    }
+  }
+
+  async findSidebarOrder(input: SidebarOrderKey): Promise<string[]> {
+    return [...(this.#database.sidebarOrders.get(sidebarOrderKey(input)) ?? [])];
+  }
+
+  async setSidebarOrder(
+    input: SidebarOrderKey & { dashboardIds: readonly string[] },
+  ): Promise<void> {
+    this.#database.sidebarOrders.set(sidebarOrderKey(input), [...input.dashboardIds]);
+  }
+
+  async findSidebarPlacements(input: SidebarPlacementKey): Promise<SidebarPlacementRow[]> {
+    const prefix = placementPrefix(input);
+    const mine = [...this.#database.sidebarPlacements].filter(([key]) => key.startsWith(prefix));
+    return sidebarPlacementRows(
+      mine.map(([, row]) => ({
+        column: row.sidebarColumn,
+        dashboardId: row.dashboardId,
+        placement: row.placement,
+      })),
+    );
+  }
+
+  async placeOnSidebar(
+    input: SidebarPlacementKey & {
+      sidebar: ProductSidebar;
+      dashboardIds: readonly string[];
+      placement: DashboardSidebarPlacement;
+    },
+  ): Promise<void> {
+    const sidebarColumn = sidebarColumnOf(input.sidebar);
+    for (const dashboardId of input.dashboardIds) {
+      const key = `${placementPrefix(input)}${JSON.stringify([sidebarColumn, dashboardId])}`;
+      const stored = this.#database.sidebarPlacements.get(key);
+      if (stored?.placement === input.placement) continue;
+      // Deleted first, so a changed placement goes to the end of the map's order, as updatedAt.
+      this.#database.sidebarPlacements.delete(key);
+      this.#database.sidebarPlacements.set(key, {
+        sidebarColumn,
+        dashboardId,
+        placement: input.placement,
+      });
     }
   }
 
@@ -236,3 +306,10 @@ const starProjects = ({ projectId, sharedProjectIds = [] }: MemberStars): string
   projectId,
   ...sharedProjectIds,
 ];
+
+const sidebarOrderKey = ({ organizationId, userId, homeProduct }: SidebarOrderKey) =>
+  JSON.stringify([organizationId, userId, homeProduct]);
+
+/** Every key of one member's placements starts with it; the sidebar and board end the key. */
+const placementPrefix = ({ organizationId, userId }: SidebarPlacementKey) =>
+  `${JSON.stringify([organizationId, userId])}:`;

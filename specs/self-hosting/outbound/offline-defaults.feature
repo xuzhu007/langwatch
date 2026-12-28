@@ -3,6 +3,20 @@ Feature: A self-hosted install makes no third-party call it was not asked to mak
   I want the third-party calls libraries inside the images would make to be off by default
   So that the egress list a reviewer reads is the egress the install makes
 
+  @e2e
+  Scenario: The HTTP agent editor works without a public CDN
+    Given the browser cannot reach a public editor CDN
+    When I enter a JSON template in a new HTTP agent and run an experiment
+    Then the editor loads from the same origin as the application
+    And the HTTP agent receives each rendered input
+
+  @unit
+  Scenario: The development server serves the installed editor from the application origin
+    Given the editor installed from the workspace lockfile
+    When the browser requests the versioned loader and stylesheet
+    Then it receives the installed files with their script and stylesheet media types
+    And the editor package manifest is not exposed at that location
+
   @unit
   Scenario: A default chart render switches off the third-party calls libraries would make
     Given the langwatch chart rendered with default values
@@ -49,3 +63,10 @@ Feature: A self-hosted install makes no third-party call it was not asked to mak
     When LangEvals loads its offline defaults
     Then RAGAS_DO_NOT_TRACK is "true"
     And an operator's RAGAS_DO_NOT_TRACK=false is kept
+
+  @unit
+  Scenario: LangEvals does not wait for the public suffix list
+    Given TLDEXTRACT_CACHE_TIMEOUT is unset and outbound traffic is dropped
+    When LangEvals loads its offline defaults and a PII check runs
+    Then the download is given up at once and the list inside the package is used
+    And an operator's own TLDEXTRACT_CACHE_TIMEOUT is kept

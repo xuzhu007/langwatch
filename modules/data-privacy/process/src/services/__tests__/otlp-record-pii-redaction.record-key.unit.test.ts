@@ -1,7 +1,7 @@
 /**
  * A log record's or metric point's own key travels with its strict batch to the model call, so
  * identical texts sent at different times are priced as separate requests (ADR-201).
- * Spec: specs/pii-redaction-billing.feature
+ * Specs: specs/pii-redaction-billing.feature, specs/data-privacy/pii-redaction.feature
  */
 import { EMPTY_AUDIENCE, type ResolvedDataPrivacy } from "@langwatch/data-privacy-contract";
 import { createTenantId } from "@langwatch/eventing";
@@ -25,12 +25,14 @@ const STRICT: ResolvedDataPrivacy = {
 };
 
 /** The redaction service with only the analysis transport doubled; `recordKeys` is its intake. */
-function makeService() {
+function makeService({ limit = 250_000 }: { limit?: number } = {}) {
   const recordKeys: (string | undefined)[] = [];
+  const analyzed: string[] = [];
   const transport: Pick<PiiAnalysisService, "clearGoogleDlp" | "clearPresidio" | "close"> = {
     clearGoogleDlp: async (): Promise<PiiClearing> => ({ kind: "unchanged" }),
     clearPresidio: async ({ texts, recordKey }) => {
       recordKeys.push(recordKey);
+      analyzed.push(...texts);
       return texts.map(() => null);
     },
     close: async () => undefined,
@@ -40,11 +42,11 @@ function makeService() {
     isLangevalsConfigured: async () => true,
     isProduction: false,
     nativePolicyEnforced: true,
-    piiRedactionMaxAttributeLength: 250_000,
+    piiRedactionMaxAttributeLength: limit,
     dataPrivacy: new DataPrivacyResolutionFake(STRICT),
   });
 
-  return { service, recordKeys };
+  return { service, recordKeys, analyzed };
 }
 
 describe("given a strict tenant and a record key", () => {
@@ -89,5 +91,74 @@ describe("given a strict tenant and a record key", () => {
     );
 
     expect(recordKeys).toEqual([undefined]);
+  });
+});
+
+describe("given a long record within the strict analysis budget", () => {
+  const head = "the agent wrote a summary. ".repeat(10_000);
+  const value = `${head}write to jane@example.com`;
+  const masked = `${head}write to [EMAIL_ADDRESS]`;
+
+  /** @scenario "Long log bodies and metric attributes are masked before analysis" */
+  it("masks a long log body before sending it for analysis", async () => {
+    const { service, analyzed } = makeService({ limit: 400_000 });
+    const log = { body: value, attributes: {}, resourceAttributes: {} };
+
+    await service.redactLog(log, "STRICT", TENANT);
+
+    expect(analyzed).toEqual([masked]);
+    expect(log.body).toBe(masked);
+  });
+
+  /** @scenario "Long log bodies and metric attributes are masked before analysis" */
+  it("masks a long resource attribute on a metric before sending it for analysis", async () => {
+    const { service, analyzed } = makeService({ limit: 400_000 });
+    const metric = { attributes: {}, resourceAttributes: { note: value } };
+
+    await service.redactMetricAttributes(metric, "STRICT", TENANT);
+
+    expect(analyzed).toEqual([masked]);
+    expect(metric.resourceAttributes.note).toBe(masked);
+  });
+});
+
+describe("given a strict log record or metric point past the limit", () => {
+  /** @scenario "Log records and metric points are truncated the same way" */
+  it("cuts the log at the limit and stores the marker for every value after it", async () => {
+    const { service } = makeService({ limit: 1_000_000 });
+    const head = "x".repeat(999_990);
+    const log = {
+      body: `${head}a quiet afternoon`,
+      attributes: { note: "then nothing else" },
+      resourceAttributes: {},
+    };
+
+    await service.redactLog(log, "STRICT", TENANT);
+
+    expect(log.body).toBe(`${head}a quiet af[TRUNCATED]`);
+    expect(log.attributes.note).toBe("[TRUNCATED]");
+  });
+
+  /** @scenario "Log records and metric points are truncated the same way" */
+  it("cuts a metric point's attributes the same way", async () => {
+    const { service } = makeService({ limit: 10 });
+    const metric = {
+      attributes: { note: "a quiet afternoon", other: "more words" },
+      resourceAttributes: {},
+    };
+
+    await service.redactMetricAttributes(metric, "STRICT", TENANT);
+
+    expect(metric.attributes).toEqual({ note: "a quiet af[TRUNCATED]", other: "[TRUNCATED]" });
+  });
+
+  /** @scenario "The span budget never splits a surrogate pair" */
+  it("stores the marker for a one-character value after a value cut before a pair", async () => {
+    const { service } = makeService({ limit: 3 });
+    const metric = { attributes: { note: "ab😀cd", other: "z" }, resourceAttributes: {} };
+
+    await service.redactMetricAttributes(metric, "STRICT", TENANT);
+
+    expect(metric.attributes).toEqual({ note: "ab[TRUNCATED]", other: "[TRUNCATED]" });
   });
 });

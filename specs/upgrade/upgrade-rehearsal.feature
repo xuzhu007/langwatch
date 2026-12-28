@@ -202,3 +202,12 @@ Feature: The upgrade is rehearsed from real images before it ships
     Then the migration must have succeeded and the final ledger must be nonempty and settled
     And the required checks must have conclusive successful evidence
     And a reproduced failure prevents packaging
+
+  @unit
+  Scenario: The offline importer verifies all three images before replacing any Docker tag
+    Given the operator has the expected commit and the extracted self-hosted artifacts
+    When an archive is missing, damaged or from another commit
+    Then the import fails before invoking Docker
+    When all three archives match
+    Then a verification-only run succeeds without invoking Docker
+    And a normal import loads all three archives and checks their expected tags

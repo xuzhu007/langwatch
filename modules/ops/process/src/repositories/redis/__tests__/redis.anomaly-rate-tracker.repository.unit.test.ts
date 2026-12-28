@@ -103,6 +103,24 @@ describe("RedisAnomalyRateTrackerRepository", () => {
     expect(hashes.get("obs:tenant_rate:proj_acme")?.has(staleMinute)).toBe(false);
   });
 
+  it("keeps both ends of a sparse seven-day baseline and fills every quiet minute", async () => {
+    const { redis } = redisFake();
+    const tracker = RedisAnomalyRateTrackerRepository.create({ redis, now: () => now });
+    const minutes = 7 * 24 * 60;
+
+    await tracker.record("proj_acme", 3);
+    now += 60_000;
+    await tracker.record("proj_acme", 5);
+    now += (minutes - 1) * 60_000;
+    await tracker.record("proj_acme", 7);
+
+    const series = await tracker.perMinuteSeries("proj_acme", minutes * 60);
+    expect(series).toHaveLength(minutes);
+    expect(series[0]).toBe(5);
+    expect(series.at(-1)).toBe(7);
+    expect(new Set(series.slice(1, -1))).toEqual(new Set([0]));
+  });
+
   it("keeps cache read failures non-fatal and forwards a custom TTL", async () => {
     const { redis, setSpy } = redisFake();
     const tracker = RedisAnomalyRateTrackerRepository.create({

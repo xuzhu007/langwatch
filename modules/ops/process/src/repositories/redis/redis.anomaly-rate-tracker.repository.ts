@@ -87,7 +87,7 @@ export class RedisAnomalyRateTrackerRepository extends AnomalyRateTrackerReposit
     const retentionCutoff = minuteNow - RedisAnomalyRateTrackerRepository.retentionMinutes;
     const key = `${RedisAnomalyRateTrackerRepository.keyPrefix}${tenantId}`;
     const entries = await this.redis.hgetall(key);
-    const series = Array.from({ length: minutesBack }, () => 0);
+    const series = Array<number>(minutesBack).fill(0);
     const staleFields: string[] = [];
 
     for (const [field, value] of Object.entries(entries)) {

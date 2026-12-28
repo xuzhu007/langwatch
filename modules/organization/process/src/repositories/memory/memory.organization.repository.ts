@@ -26,6 +26,7 @@ import {
 import { nowInstant, Temporal, toDate, type Instant } from "@langwatch/time";
 
 import {
+  MEMBER_LISTING_BATCH_SIZE,
   OrganizationRepository,
   type PersonalWorkspaceFeatureProject,
   type PersonalWorkspaceResourceIds,
@@ -116,18 +117,26 @@ export class MemoryOrganizationRepository extends OrganizationRepository {
 
   async findActiveMemberPage({
     afterId,
+    afterUserId,
     limit,
   }: {
     afterId: string | null;
+    afterUserId?: string;
     limit: number;
   }): Promise<OrganizationActiveMemberPage> {
     const ids = [...this.memory.organizations.keys()]
-      .filter((id) => afterId === null || id > afterId)
+      .filter(
+        (id) => afterId === null || id > afterId || (id === afterId && afterUserId !== void 0),
+      )
       .toSorted()
       .slice(0, limit);
     // As the Postgres join: a membership with no user row is not listed.
     const members = this.memory.organizationUsers
       .filter((row) => ids.includes(row.organizationId) && row.disabledAt === null)
+      .filter(
+        (row) =>
+          row.organizationId !== afterId || afterUserId === void 0 || row.userId > afterUserId,
+      )
       .filter((row) => {
         const user = this.memory.users.get(row.userId);
         return user !== undefined && user.deactivatedAt === null;
@@ -143,7 +152,16 @@ export class MemoryOrganizationRepository extends OrganizationRepository {
         userId: row.userId,
         joinedAt: row.createdAt,
       }));
-    return { lastOrganizationId: ids.at(-1) ?? null, organizations: ids.length, members };
+    function* memberBatches() {
+      for (let index = 0; index < members.length; index += MEMBER_LISTING_BATCH_SIZE) {
+        yield members.slice(index, index + MEMBER_LISTING_BATCH_SIZE);
+      }
+    }
+    return {
+      lastOrganizationId: ids.at(-1) ?? null,
+      organizations: ids.length,
+      memberBatches: memberBatches(),
+    };
   }
 
   /** The memory rows carry no legacy single sign-on column, so no provider is named here. */
@@ -180,6 +198,7 @@ export class MemoryOrganizationRepository extends OrganizationRepository {
       presenceEnabled: organization.presenceEnabled,
       traceSharingEnabled: organization.traceSharingEnabled,
       primaryIntent: organization.primaryIntent,
+      directorySeat: organization.directorySeat ?? "FULL",
       s3Endpoint: organization.s3Endpoint,
       s3AccessKeyId: organization.s3AccessKeyId,
       s3Bucket: organization.s3Bucket,
@@ -357,6 +376,25 @@ export class MemoryOrganizationRepository extends OrganizationRepository {
     organization.instantEvalsEnabledByUserId = input.userId;
   }
 
+  async isPiiRedactionModelAccepted({
+    organizationId,
+  }: {
+    organizationId: string;
+  }): Promise<boolean> {
+    return !!this.memory.organizations.get(organizationId)?.piiRedactionModelAcceptedAt;
+  }
+
+  async recordPiiRedactionModelAcceptance(input: {
+    organizationId: string;
+    userId: string;
+    at: Instant;
+  }): Promise<void> {
+    const organization = this.memory.organizations.get(input.organizationId);
+    if (!organization || organization.piiRedactionModelAcceptedAt) return;
+    organization.piiRedactionModelAcceptedAt = input.at;
+    organization.piiRedactionModelAcceptedByUserId = input.userId;
+  }
+
   async saveJoinSetting({
     organizationId,
     setting,
@@ -414,6 +452,7 @@ export class MemoryOrganizationRepository extends OrganizationRepository {
     presenceEnabled?: boolean;
     traceSharingEnabled?: boolean;
     primaryIntent?: StoredOrganizationSettings["primaryIntent"];
+    directorySeat?: StoredOrganizationSettings["directorySeat"];
     s3Endpoint?: string | null;
     s3AccessKeyId?: string | null;
     s3SecretAccessKey?: string | null;
@@ -430,12 +469,8 @@ export class MemoryOrganizationRepository extends OrganizationRepository {
       organization.traceSharingEnabled = input.traceSharingEnabled;
     }
     if (input.primaryIntent !== undefined) organization.primaryIntent = input.primaryIntent;
-    if (input.s3Endpoint !== undefined) organization.s3Endpoint = input.s3Endpoint || null;
-    if (input.s3AccessKeyId !== undefined) organization.s3AccessKeyId = input.s3AccessKeyId || null;
-    if (input.s3SecretAccessKey !== undefined) {
-      organization.s3SecretAccessKey = input.s3SecretAccessKey || null;
-    }
-    if (input.s3Bucket !== undefined) organization.s3Bucket = input.s3Bucket || null;
+    if (input.directorySeat !== undefined) organization.directorySeat = input.directorySeat;
+    applyS3Settings({ organization, input });
     organization.updatedAt = nowInstant();
   }
 
@@ -656,6 +691,12 @@ export class MemoryOrganizationRepository extends OrganizationRepository {
     });
   }
 
+  async findLiveProjectOrganizationIds(input: { slug: string }): Promise<string[]> {
+    return [...this.memory.projects.values()]
+      .filter((project) => project.slug === input.slug && project.archivedAt === null)
+      .flatMap((project) => (project.organizationId ? [project.organizationId] : []));
+  }
+
   // shortcut: memory rows carry no project kind, so `hiddenKinds` excludes nothing here.
   async findProjects(input: {
     organizationId: string;
@@ -756,4 +797,28 @@ export class MemoryOrganizationRepository extends OrganizationRepository {
       },
     };
   }
+}
+
+/** The S3 storage fields a settings update carries; a blank one clears what is stored. */
+function applyS3Settings({
+  organization,
+  input,
+}: {
+  organization: Pick<
+    MemoryOrganizationRow,
+    "s3Endpoint" | "s3AccessKeyId" | "s3SecretAccessKey" | "s3Bucket"
+  >;
+  input: {
+    s3Endpoint?: string | null;
+    s3AccessKeyId?: string | null;
+    s3SecretAccessKey?: string | null;
+    s3Bucket?: string | null;
+  };
+}): void {
+  if (input.s3Endpoint !== undefined) organization.s3Endpoint = input.s3Endpoint || null;
+  if (input.s3AccessKeyId !== undefined) organization.s3AccessKeyId = input.s3AccessKeyId || null;
+  if (input.s3SecretAccessKey !== undefined) {
+    organization.s3SecretAccessKey = input.s3SecretAccessKey || null;
+  }
+  if (input.s3Bucket !== undefined) organization.s3Bucket = input.s3Bucket || null;
 }

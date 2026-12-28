@@ -27,6 +27,7 @@ func setNamed(t *testing.T, name string) migrationorder.Set {
 // @scenario "Migrations already on main are never judged"
 // @scenario "A new migration shares a key with a released migration the PR ports"
 // @scenario "A ported migration differs from the copy main released"
+// @scenario "Two Prisma migrations with the same timestamp were already released together"
 func TestCheck(t *testing.T) {
 	clickhouse := setNamed(t, "ClickHouse")
 	prisma := setNamed(t, "Prisma")
@@ -243,6 +244,17 @@ func TestCheck(t *testing.T) {
 					Fix: "git mv packages/clickhouse-migrations/migrations/00041_two.sql " +
 						"packages/clickhouse-migrations/migrations/00043_two.sql",
 				},
+			},
+		},
+		{
+			name: "two Prisma directories ported unchanged from a release may have one timestamp",
+			in: migrationorder.Input{
+				Set:       prisma,
+				BaseRef:   "origin/main",
+				Base:      []string{"20261126120000_existing"},
+				MergeBase: []string{"20261126120000_existing"},
+				Head:      []string{"20261126120000_existing", "20261209130002_private_model_endpoints", "20261209130002_sign_up_card"},
+				Released:  []string{"20261209130002_private_model_endpoints", "20261209130002_sign_up_card"},
 			},
 		},
 		{

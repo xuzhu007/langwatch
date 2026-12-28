@@ -84,6 +84,8 @@ jobs:
 
       - name: Fetch base branch
         env:
+          # Pin the upstream release. Its published migration names and SQL must stay identical.
+          UPSTREAM_RELEASE: 78598168b5ab9950241ad54005d5cf6dad907054 # langwatch@v3.37.0
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
@@ -91,6 +93,14 @@ jobs:
           # released; they keep their names, so main is read as history too.
           if [ "${BASE_REF}" != "main" ]; then
             git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
+          fi
+
+          # Two 3.36 Prisma migrations share a timestamp. Use the existing release-line
+          # comparison only while importing this release, with byte-for-byte checks.
+          if git cat-file -e "$UPSTREAM_RELEASE^{commit}" 2>/dev/null &&
+             git merge-base --is-ancestor "$UPSTREAM_RELEASE" HEAD &&
+             ! git merge-base --is-ancestor "$UPSTREAM_RELEASE" "origin/$BASE_REF"; then
+            echo "FORK_RELEASE=$UPSTREAM_RELEASE" >> "$GITHUB_ENV"
           fi
 
       - name: Setup Go
@@ -106,6 +116,7 @@ jobs:
         run: |
           released=()
           [ "${BASE_REF}" != "main" ] && released=(-released origin/main)
+          if [[ -n ${FORK_RELEASE:-} ]]; then released+=(-released "$FORK_RELEASE"); fi
           go run ./cmd/migrationorder -base "origin/${BASE_REF}" "${released[@]}" -json > findings.json
 
       # Fork PRs get a read-only GITHUB_TOKEN, so the POST would 403. The check
@@ -185,4 +196,5 @@ jobs:
         run: |
           released=()
           [ "${BASE_REF}" != "main" ] && released=(-released origin/main)
+          if [[ -n ${FORK_RELEASE:-} ]]; then released+=(-released "$FORK_RELEASE"); fi
           go run ./cmd/migrationorder -base "origin/${BASE_REF}" "${released[@]}"

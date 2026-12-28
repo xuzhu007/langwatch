@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  RELEASE_VERSION: "3.31.0"
+  RELEASE_VERSION: "3.37.0"
 
 defaults:
   run:
@@ -64,7 +64,7 @@ jobs:
             docker run -d --name service-smoke --network none -e DISABLE_EVALUATORS_PRELOAD=true "$image"
           fi
           ready=false
-          for attempt in $(seq 1 90); do
+          for ((attempt = 1; attempt <= 90; attempt++)); do
             if docker exec service-smoke "$PYTHON" -c \
               'import sys,urllib.request; assert urllib.request.urlopen(sys.argv[1], timeout=2).status == 200' "$HEALTH"; then
               ready=true

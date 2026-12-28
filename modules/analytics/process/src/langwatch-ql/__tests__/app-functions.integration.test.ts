@@ -5,7 +5,7 @@
  * @see specs/lwql/app-functions.feature
  */
 import type { ClickHouseClient } from "@clickhouse/client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { lwqlAppFunctionNames } from "../../features/app-functions/rules/langwatch-ql-app-function-catalog.rules.ts";
 import { LWQL_EVAL_FUNCTION_CATALOG } from "../../features/app-functions/rules/langwatch-ql-eval-function-catalog.rules.ts";
@@ -42,10 +42,18 @@ describe("given the LangWatchQL app functions provisioned on a real server", () 
   const loggedQueries = async ({ sql, marker }: { sql: string; marker: string }) => {
     const queryId = `lwql-${marker}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const rows = await selectRows<Record<string, string>>(tenantA, sql, { query_id: queryId });
-    await harness.applyAsAdmin(["SYSTEM FLUSH LOGS"]);
-    const entries = await selectRows<{ query: string }>(
-      harness.admin,
-      `SELECT query FROM system.query_log WHERE query_id = '${queryId}' AND type = 'QueryFinish'`,
+    // As in measureQuery, the last result byte can arrive before ClickHouse queues QueryFinish.
+    const entries = await vi.waitFor(
+      async () => {
+        await harness.applyAsAdmin(["SYSTEM FLUSH LOGS query_log"]);
+        const logged = await selectRows<{ query: string }>(
+          harness.admin,
+          `SELECT query FROM system.query_log WHERE query_id = '${queryId}' AND type = 'QueryFinish'`,
+        );
+        if (!logged.length) throw new Error(`No QueryFinish entry for ${queryId}`);
+        return logged;
+      },
+      { timeout: 10_000, interval: 200 },
     );
 
     return { rows, entries };
@@ -159,6 +167,26 @@ describe("given the LangWatchQL app functions provisioned on a real server", () 
         tenantColumn: "TenantId",
         harness,
         context: "a projection UDF must not widen the row policy",
+      });
+    });
+  });
+
+  describe("when span_output appears in a tenant-scoped query", () => {
+    /** @scenario "span_output runs verbatim under the row policy and reads only the calling tenant's rows" */
+    it("reads only the calling tenant's rows and carries each row's trace id", async () => {
+      const rows = await selectRows<Record<string, unknown>>(
+        tenantA,
+        `SELECT TenantId, TraceId, span_output(TraceId, 'get_order', '$.status') AS status ` +
+          `FROM ${database}.traces ORDER BY TraceId LIMIT 50`,
+      );
+
+      expect(rows.length).toBeGreaterThan(0);
+      for (const row of rows) expect(row.status).toBe(row.TraceId);
+      expectOnlyTenantA({
+        rows,
+        tenantColumn: "TenantId",
+        harness,
+        context: "span_output must not widen the row policy",
       });
     });
   });

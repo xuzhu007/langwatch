@@ -13,6 +13,12 @@ Feature: A module fills a new read model at deploy by replaying a projection lan
     Then the step is a data step that runs in the background under the module's id
 
   @unit
+  Scenario: A projection replay step waits for the queue's claimed-groups backfill and for older images to be gone
+    Given a module declares a projection replay step for the lane "directoryMembers"
+    Then the step runs only after "ops:fill-queue-tenant-claims"
+    And only once no older image serves, so the queue's claimed-groups index it drains on is complete (ADR-092)
+
+  @unit
   Scenario: A replay step fills an empty read model from its owner's log
     Given an empty read model and an owner's log holding three events over two aggregates
     When the step replays the lane "directoryMembers"
@@ -50,6 +56,13 @@ Feature: A module fills a new read model at deploy by replaying a projection lan
     Given a replay running in two batches from the start of the log
     When each batch completes
     Then the step saves its progress with the cursor it started from, renewing its lease
+
+  @unit
+  Scenario: A refused checkpoint fails the replay without stopping the worker
+    Given a replay that continues reading tenants while its checkpoints are saved
+    When the ledger refuses a checkpoint before the next tenant completes
+    Then the worker handles the refusal while the replay is still running
+    And the replay reports that failure without writing any later checkpoint
 
   @unit
   Scenario: A lane no registered pipeline declares is refused by name
@@ -132,6 +145,26 @@ Feature: A module fills a new read model at deploy by replaying a projection lan
     And the step's saved progress still names only what completed
 
   @unit
+  Scenario: A worker stop at a map replay progress update leaves no writes running
+    Given a map lane has buffered enough rows to start a write at the next progress update
+    When the worker stops at that update
+    Then the replay ends aborted without starting the write
+    And the lane resumes live delivery
+
+  @unit
+  Scenario: A worker stop during a map replay write prevents the next write
+    Given a map lane writes each buffered row separately
+    When the worker stops during its first write
+    Then the replay ends aborted after that write and starts no other write
+
+  @unit
+  Scenario: A failed map write waits for the other projection of the same batch
+    Given two map projections start writing their buffered records together
+    When one write fails while the other is running
+    Then the replay keeps the batch protected until the other write has finished
+    And the batch reports the original failure
+
+  @unit
   Scenario: The cursor a run completes through allows for a lagging clock
     When a run completes
     Then the cursor it reports is the instant the run started less the clock-skew margin
@@ -199,6 +232,18 @@ Feature: A module fills a new read model at deploy by replaying a projection lan
     When the step replays the lane
     Then the read fails with that error and no half is read
 
+  # A slice cannot hold less than one aggregate, and a map lane has usually written rows from an
+  # earlier slice by then, so its batch can neither split nor page that aggregate. The source reads
+  # an aggregate over the budget alone in pages within the budget instead, whatever its size.
+
+  @unit @integration
+  Scenario: An aggregate over the read budget alone is read in pages within it
+    Given a batch holding an aggregate whose payloads alone outgrow the server's memory for one read
+    And other aggregates of the batch whose events were applied before it
+    When the step replays the lane
+    Then that aggregate's events are read in pages within the read budget, never in one read
+    And every event is applied once, each aggregate's in the order it was recorded
+
   # A heavy tenant's batch can outgrow ClickHouse's per-query memory limit on its event query.
   # That is a size failure: a fold lane splits its batch in halves down to one aggregate.
   # Unlike the group queue's bisection (LANGWATCH_GQ_BISECTION_SPLIT_BUDGET), it has no budget;
@@ -259,6 +304,7 @@ Feature: A module fills a new read model at deploy by replaying a projection lan
     Given an aggregate's next events whose payloads together pass the page's byte cap
     When the page is read
     Then it ends at the last event whose payload fits, sized without sorting a payload
+    And the server reads the payloads in small blocks even when a merged part holds many pages
     And copies of one event not yet merged are sized together and never split across pages
     And an event over the cap alone is a page of its own
 
@@ -348,3 +394,13 @@ Feature: A module fills a new read model at deploy by replaying a projection lan
     When the step replays the lane
     Then the other tenant's stream stops before the batch is split
     And every row is written once, as a replay that never hit the limit writes them
+
+  @integration
+  Scenario: Every projection replay step a worker installs runs after the claimed-groups fill
+    Given the worker's installed modules
+    When they list their upgrade steps
+    Then ops:fill-queue-tenant-claims is a background data step after old writers
+    And each projection replay step lists it in its after
+
+  # That this step stays the replayer's only caller is the projection-replay-sole-caller
+  # architecture policy: specs/tooling/lint-projection-replay-sole-caller.feature.

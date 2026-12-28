@@ -1,5 +1,6 @@
 import {
   type EvaluationRunData,
+  type EvaluationResultColumns,
   type EvaluationAttemptFailedEvent,
   type EvaluationCompletedEvent,
   type EvaluationReportedEvent,
@@ -19,6 +20,22 @@ import {
   AbstractFoldProjection,
   type FoldEventHandlers,
 } from "@langwatch/eventing";
+
+import { holdsLaterReport } from "../rules/evaluation-reported-again.rules.ts";
+
+/** The result columns a terminal event carries; an event written before them records none. */
+function resultColumnsOf(data: EvaluationResultColumns) {
+  return {
+    origin: data.origin ?? null,
+    engine: data.engine ?? null,
+    judgedOn: data.judgedOn ?? null,
+    reason: data.reason ?? null,
+    conversationId: data.conversationId ?? null,
+    costUsd: data.costUsd ?? null,
+    judgeInputTokens: data.judgeInputTokens ?? null,
+    judgeCacheReadTokens: data.judgeCacheReadTokens ?? null,
+  };
+}
 
 const evaluationRunEvents = [
   evaluationScheduledEventSchema,
@@ -52,7 +69,8 @@ export class EvaluationRunFoldProjection
   readonly name = "evaluationRun";
   readonly version = EVALUATION_PROJECTION_VERSIONS.STATE;
   readonly store: FoldProjectionStore<EvaluationRunData>;
-  readonly options = { eventOrdering: "acceptedAt" } as const;
+  /** An evaluation reported again keeps one idempotency key, and its latest result. */
+  readonly options = { eventOrdering: "acceptedAt", lastCopyWins: true } as const;
 
   protected readonly events = evaluationRunEvents;
 
@@ -95,6 +113,8 @@ export class EvaluationRunFoldProjection
       nextAttemptAt: null,
       // A run never stored mints its id in the corrected layout (#9575)
       idLayout: "v2",
+      evaluatorVersion: null,
+      ...resultColumnsOf({}),
     };
   }
 
@@ -111,7 +131,8 @@ export class EvaluationRunFoldProjection
       traceId: event.data.traceId ?? null,
       isGuardrail: event.data.isGuardrail ?? false,
       status: "scheduled",
-      scheduledAt: event.occurredAt,
+      // The first schedule keeps the run's partition (week of ScheduledAt) for good.
+      scheduledAt: state.scheduledAt ?? event.occurredAt,
     };
   }
 
@@ -151,6 +172,7 @@ export class EvaluationRunFoldProjection
       errorDetails: event.data.errorDetails ?? null,
       completedAt: event.occurredAt,
       costId: event.data.costId ?? null,
+      ...resultColumnsOf(event.data),
       nextAttemptAt: null,
     };
   }
@@ -159,6 +181,7 @@ export class EvaluationRunFoldProjection
     event: EvaluationReportedEvent,
     state: EvaluationRunData,
   ): EvaluationRunData {
+    if (holdsLaterReport({ run: state, reportedAt: event.occurredAt })) return state;
     return {
       ...state,
       evaluationId: event.data.evaluationId,
@@ -178,6 +201,10 @@ export class EvaluationRunFoldProjection
       error: event.data.error ?? null,
       errorDetails: event.data.errorDetails ?? null,
       costId: event.data.costId ?? null,
+      evaluatorVersion: event.data.evaluatorVersion ?? null,
+      ...resultColumnsOf(event.data),
+      // Derive the weekly partition from the first report when no schedule preceded it.
+      scheduledAt: state.scheduledAt ?? event.occurredAt,
       startedAt: event.occurredAt,
       completedAt: event.occurredAt,
       nextAttemptAt: null,

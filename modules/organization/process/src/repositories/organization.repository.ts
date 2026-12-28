@@ -69,12 +69,17 @@ export type OrganizationActiveMemberRow = Readonly<{
   joinedAt: Instant;
 }>;
 
-/** A page of organizations in id order and their active members. */
+/** One organization can have far more members than fit in a single command batch. */
+export const MEMBER_LISTING_BATCH_SIZE = 500;
+
+/** A page of organizations in id order and their active members in bounded batches. */
 export type OrganizationActiveMemberPage = Readonly<{
   /** The page's last organization, where the next page starts; null past the end. */
   lastOrganizationId: string | null;
   organizations: number;
-  members: readonly OrganizationActiveMemberRow[];
+  memberBatches:
+    | AsyncIterable<readonly OrganizationActiveMemberRow[]>
+    | Iterable<readonly OrganizationActiveMemberRow[]>;
 }>;
 
 /**
@@ -90,6 +95,7 @@ export type StoredOrganizationSettings = {
   presenceEnabled: boolean;
   traceSharingEnabled: boolean;
   primaryIntent: OrganizationIntent | null;
+  directorySeat: OrganizationSettings["directorySeat"];
   s3Endpoint: string | null;
   s3AccessKeyId: string | null;
   s3Bucket: string | null;
@@ -120,9 +126,11 @@ export abstract class OrganizationRepository {
   /**
    * Up to `limit` organizations in id order after `afterId`, system ones included, and their
    * members whose membership is not disabled and whose user is not deactivated.
+   * With `afterUserId`, finish the named organization from the next user first.
    */
   abstract findActiveMemberPage(input: {
     afterId: string | null;
+    afterUserId?: string;
     limit: number;
   }): Promise<OrganizationActiveMemberPage>;
   /** The usage report's counts; the caller never passes an empty organization list. */
@@ -218,6 +226,14 @@ export abstract class OrganizationRepository {
     userId: string;
     at: Instant;
   }): Promise<void>;
+  /** An unknown organization reads as not accepted. */
+  abstract isPiiRedactionModelAccepted(input: { organizationId: string }): Promise<boolean>;
+  /** First write wins: the moment and admin that accepted the price are kept. */
+  abstract recordPiiRedactionModelAcceptance(input: {
+    organizationId: string;
+    userId: string;
+    at: Instant;
+  }): Promise<void>;
   /**
    * Records the labels of the private ClickHouse and S3 routes seen for an organization, each
    * only where none is recorded yet: safe to repeat.
@@ -298,6 +314,8 @@ export abstract class OrganizationRepository {
     teamId?: string;
     limit?: number;
   }): Promise<OrganizationTeamProject[]>;
+  /** The organization of each live project with this address; slugs are unique, so one at most. */
+  abstract findLiveProjectOrganizationIds(input: { slug: string }): Promise<string[]>;
   /** Audits the owner's feature switch; project stores the switches on organization's fact. */
   abstract appendPersonalWorkspaceFeaturesAudit(input: {
     projectId: string;

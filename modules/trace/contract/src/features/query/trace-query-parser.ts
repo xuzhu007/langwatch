@@ -23,11 +23,17 @@ export function parseTraceQuerySyntax(query: string): LiqeQuery {
   return parseWithApostrophes(query);
 }
 
-/** A private-use character absent from `query`, standing in for an in-word apostrophe. */
+/** A private-use character absent from `query`, also as a `\uXXXX` escape liqe would decode. */
 function standInFor(query: string): string {
+  const lowered = query.toLowerCase();
   let code = 0xe000;
-  while (query.includes(String.fromCharCode(code))) code += 1;
+  while (isTaken({ query, lowered, code })) code += 1;
   return String.fromCharCode(code);
+}
+
+function isTaken({ query, lowered, code }: { query: string; lowered: string; code: number }) {
+  if (query.includes(String.fromCharCode(code))) return true;
+  return lowered.includes(`\\u${code.toString(16)}`);
 }
 const WORD_CHAR = /[\p{L}\p{N}]/u;
 
@@ -77,14 +83,22 @@ function nextQuoteChar({ ch, quoteChar }: { ch: string; quoteChar: string }): st
   return ch === quoteChar ? "" : quoteChar;
 }
 
-function restoreApostrophes<T>({ node, standIn }: { node: T; standIn: string }): T {
-  if (typeof node === "string") return node.replaceAll(standIn, "'") as T;
+function restoreMasked<T>({
+  node,
+  standIn,
+  original,
+}: {
+  node: T;
+  standIn: string;
+  original: string;
+}): T {
+  if (typeof node === "string") return node.replaceAll(standIn, original) as T;
   if (Array.isArray(node))
-    return node.map((item) => restoreApostrophes({ node: item, standIn })) as T;
+    return node.map((item) => restoreMasked({ node: item, standIn, original })) as T;
   if (node && typeof node === "object") {
     const record = node as Record<string, unknown>;
     for (const key of Object.keys(record)) {
-      record[key] = restoreApostrophes({ node: record[key], standIn });
+      record[key] = restoreMasked({ node: record[key], standIn, original });
     }
   }
   return node;
@@ -92,10 +106,11 @@ function restoreApostrophes<T>({ node, standIn }: { node: T; standIn: string }):
 
 /** liqe, reading an in-word apostrophe as a letter. @see specs/traces-v2/search.feature */
 function parseWithApostrophes(query: string): LiqeQuery {
+  if (!query.includes("'")) return parseLiqe(query);
   const standIn = standInFor(query);
   const masked = maskWordApostrophes({ text: query, standIn });
   const ast = parseLiqe(masked);
-  return masked === query ? ast : restoreApostrophes({ node: ast, standIn });
+  return masked === query ? ast : restoreMasked({ node: ast, standIn, original: "'" });
 }
 
 /**
@@ -103,7 +118,7 @@ function parseWithApostrophes(query: string): LiqeQuery {
  * `]`/`)` before boolean ops, stray whitespace in parens). Normalise
  * post-serialisation while preserving quoted strings.
  */
-function splitOnQuotes(s: string): { text: string; quoted: boolean }[] {
+export function splitOnQuotes(s: string): { text: string; quoted: boolean }[] {
   const segments: { text: string; quoted: boolean }[] = [];
   let buf = "";
   let quoteChar = "";
@@ -278,8 +293,6 @@ export function isEmptyAST(ast: LiqeQuery): boolean {
   return ast.type === "EmptyExpression";
 }
 
-const VALUE_COLON_PLACEHOLDER = "\uE000";
-
 /** 一个条件：引号串整体算一段（可未闭合），空白和括号是分隔符。 */
 const CLAUSE_RE = /(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|[^\s()"'])+/g;
 
@@ -294,36 +307,13 @@ const UNQUOTED_TAG_RE = /^([^:"']+:)([^"'[{/<>=][^"']*)$/;
  * `Syntax error`，例如 `label:team:xiaohai-product-support-entry`。标签等
  * 取值本身常带冒号，所以把每个条件字段之后的冒号换成占位符。
  */
-function maskValueColons(text: string): string {
+function maskValueColons({ text, standIn }: { text: string; standIn: string }): string {
   return text.replace(CLAUSE_RE, (clause) =>
     clause.replace(
       UNQUOTED_TAG_RE,
-      (_match, field: string, value: string) =>
-        `${field}${value.replaceAll(":", VALUE_COLON_PLACEHOLDER)}`,
+      (_match, field: string, value: string) => `${field}${value.replaceAll(":", standIn)}`,
     ),
   );
-}
-
-function unmaskValueColons(node: LiqeQuery): void {
-  switch (node.type) {
-    case "Tag": {
-      const expression = node.expression;
-      if ("value" in expression && typeof expression.value === "string") {
-        expression.value = expression.value.replaceAll(VALUE_COLON_PLACEHOLDER, ":");
-      }
-      return;
-    }
-    case "LogicalExpression":
-      unmaskValueColons(node.left);
-      unmaskValueColons(node.right);
-      return;
-    case "UnaryOperator":
-      unmaskValueColons(node.operand);
-      return;
-    case "ParenthesizedExpression":
-      unmaskValueColons(node.expression);
-      return;
-  }
 }
 
 /**
@@ -331,10 +321,9 @@ function unmaskValueColons(node: LiqeQuery): void {
  * ClickHouse 翻译都经由这里解析，保证两边对同一查询的理解一致。
  */
 export function parseLiqe(text: string): LiqeQuery {
-  if (text.includes(VALUE_COLON_PLACEHOLDER)) return liqeParse(text);
-  const masked = maskValueColons(text);
-  if (masked === text) return liqeParse(text);
+  if (!text.includes(":")) return liqeParse(text);
+  const standIn = standInFor(text);
+  const masked = maskValueColons({ text, standIn });
   const ast = liqeParse(masked);
-  unmaskValueColons(ast);
-  return ast;
+  return masked === text ? ast : restoreMasked({ node: ast, standIn, original: ":" });
 }

@@ -5,7 +5,7 @@ Feature: CSV 导出带 UTF-8 BOM，Excel 打开中文不乱码
 
   这是 fork 定制：上游的 CSV 都不带 BOM，Excel 会按系统 ANSI 编码（GBK）解析，中文因此乱码。
   覆盖 Trace Explorer 和 Scenario runs 的服务端流式导出，以及在浏览器里生成的 CSV 下载：
-  数据集、标注、批量评测、审计日志（共用 downloadCsv）、Experiments 结果、Gateway 用量。
+  数据集、标注、批量评测、审计日志（共用 downloadCsv）、Experiments 结果、Gateway 用量、数据删除记录。
   JSON/JSONL 导出不受影响。
 
   @integration

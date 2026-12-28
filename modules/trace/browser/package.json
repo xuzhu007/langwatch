@@ -16,7 +16,7 @@
   },
   "scripts": {
     "test": "vitest run",
-    "test:browser": "playwright install --with-deps chromium && vitest run --config vitest.browser.config.ts",
+    "test:browser": "playwright install chromium && vitest run --config vitest.browser.config.ts",
     "typecheck": "GOMAXPROCS=2 GOMEMLIMIT=2GiB tsc -b"
   },
   "dependencies": {
@@ -32,6 +32,7 @@
     "@langwatch/browser": "workspace:*",
     "@langwatch/browser-host": "workspace:*",
     "@langwatch/coding-agent-contract": "workspace:*",
+    "@langwatch/csv": "workspace:*",
     "@langwatch/data-privacy-contract": "workspace:*",
     "@langwatch/dataset-client": "workspace:*",
     "@langwatch/dataset-contract": "workspace:*",

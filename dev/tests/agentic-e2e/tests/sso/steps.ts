@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 
 import type { APIRequestContext, Browser, Page } from "@playwright/test";
 
-import { findUserIdByEmail } from "../front-door/db";
+import { requireDeploymentMode } from "../deployment-mode.ts";
+import { findUserIdByEmail, seedSsoTestSubscription } from "../front-door/db";
 import { originGatedRequestHeaders, registerConfirmedAccount } from "../front-door/steps";
 import { expect } from "../test.ts";
 import {
@@ -127,6 +128,19 @@ export async function givenAnAdministratorOwningAnOrganisation({
   const organizationId = orgs.find((org) => org.name === orgName)?.id;
   if (!organizationId) throw new Error(`organization.getAll did not list ${orgName}`);
   return { domain, adminEmail, organizationId };
+}
+
+export async function givenHostedEnterpriseOrganisation({
+  page,
+  request,
+}: {
+  page: Page;
+  request: APIRequestContext;
+}): Promise<Organisation> {
+  requireDeploymentMode({ mode: "saas" });
+  const org = await givenAnAdministratorOwningAnOrganisation({ page, request });
+  await seedSsoTestSubscription(org);
+  return org;
 }
 
 export async function registerOidcConnection({
@@ -263,6 +277,8 @@ export async function completeTestSignIn({
   connection: Connection;
 }): Promise<void> {
   const origin = appOrigin({ baseURL });
+  // Domain proof changes the provider configuration. Starting mid-update invalidates the callback.
+  await expect.poll(() => connectionState({ page, org, connection })).toBe("VERIFIED");
   const started = await page.request.post("/api/auth/sign-in/sso", {
     data: {
       providerId: connection.connectionId,
@@ -376,16 +392,29 @@ export async function signInThroughSso({
   const origin = appOrigin({ baseURL });
   const context = await browser.newContext({ baseURL: origin });
   const idp = idpsimBaseUrl();
-  await context.route(
-    (url) => url.href.startsWith(idp) && /\/(oauth\/authorize|saml\/sso)$/.test(url.pathname),
-    (route) => route.continue({ url: withLoginHint({ url: route.request().url(), email }) }),
+  const isAuthorization = (url: URL) =>
+    url.href.startsWith(idp) && /\/(oauth\/authorize|saml\/sso)$/.test(url.pathname);
+  await context.route(isAuthorization, (route) =>
+    route.continue({ url: withLoginHint({ url: route.request().url(), email }) }),
   );
   const page = await context.newPage();
   await page.goto("/auth/signin?callbackUrl=%2F");
   await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByRole("button", { name: "Continue", exact: true }).click();
-  await page.waitForURL((url) => url.href.startsWith(idp));
-  await page.waitForURL((url) => url.origin === origin && !url.pathname.startsWith("/auth/"));
+  // The IdP can redirect immediately without committing a document in the browser.
+  await Promise.all([
+    page.waitForRequest((req) => isAuthorization(new URL(req.url()))),
+    page.getByRole("button", { name: "Continue", exact: true }).click(),
+  ]);
+  await expect
+    .poll(
+      () => {
+        const url = new URL(page.url());
+        return url.origin === origin && !url.pathname.startsWith("/auth/");
+      },
+      { message: "The browser returns to the application after SSO", timeout: 60_000 },
+    )
+    .toBe(true);
+  expect((await sessionUser({ page })).email).toBe(email);
   return page;
 }
 
@@ -434,17 +463,16 @@ export async function memberOf({
 /** Registers, proves, test-signs-in and activates an OIDC connection (S01, S07, S10). */
 export async function givenALiveOidcConnection({
   page,
-  request,
+  org,
   baseURL,
 }: {
   page: Page;
-  request: APIRequestContext;
+  org: Organisation;
   baseURL: string | undefined;
-}): Promise<{ org: Organisation; connection: Connection }> {
-  const org = await givenAnAdministratorOwningAnOrganisation({ page, request });
+}): Promise<Connection> {
   const connection = await registerOidcConnection({ page, baseURL, org });
   await proveDomain({ page, org, connection });
   await completeTestSignIn({ page, baseURL, org, connection });
   await goLive({ page, org, connection });
-  return { org, connection };
+  return connection;
 }

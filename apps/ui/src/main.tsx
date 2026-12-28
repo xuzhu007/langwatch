@@ -41,6 +41,7 @@ import { TYPE_SCALE_PX } from "@langwatch/design-system/typography";
 import { saasWeb } from "@langwatch/enterprise-saas-browser/declaration";
 import { applyFeatureFlagOverridesFromSearch } from "@langwatch/feature-flag-client";
 import { configureDocsRuntime } from "@langwatch/handled-error/docs-url";
+import monacoLoader from "@monaco-editor/loader";
 import posthog from "posthog-js";
 import { type ReactNode, useEffect } from "react";
 import { ErrorBoundary } from "react-error-boundary";
@@ -73,6 +74,10 @@ import "./styles/globals.scss";
 // Every file the entry imports has loaded and run: the boot report (vite/boot-report.ts) says so.
 document.dispatchEvent(new Event("lw-boot:entry"));
 
+// Configure the shared loader before any lazy editor mounts, without loading Monaco at boot.
+declare const __LW_MONACO_VS__: string;
+monacoLoader.config({ paths: { vs: __LW_MONACO_VS__ } });
+
 /** A provider position no module has declared yet: an honest pass-through. */
 function UiPendingProvider({ children }: { children: ReactNode }) {
   return <>{children}</>;
@@ -87,6 +92,11 @@ const NO_ATTRIBUTION_CAPTURE = () => void 0;
  */
 const useAttributionCapture =
   lentFirstTouchAttribution(installedUiDeclarations)?.useCapture ?? NO_ATTRIBUTION_CAPTURE;
+
+const lentAttribution = lentFirstTouchAttribution(installedUiDeclarations);
+const carryFirstTouch = lentAttribution
+  ? (path: string) => lentAttribution.carry({ path })
+  : undefined;
 
 function UiAttributionCapture({ children }: { children: ReactNode }) {
   useAttributionCapture();
@@ -125,7 +135,7 @@ function browserUiHostServicesHook({
   }): UiSessionHostServices {
     const { pathname, search } = useLocation();
     const isPublicRoute = organization.isUiPublicRoute(pathname);
-    const sessionReading = auth.useUiSessionReading({ isPublicRoute });
+    const sessionReading = auth.useUiSessionReading({ isPublicRoute, carryFirstTouch });
     const scopeReading = organization.useUiScopeReading({ transport, session: sessionReading });
     const session = auth.useBrowserUiSession({
       transport,

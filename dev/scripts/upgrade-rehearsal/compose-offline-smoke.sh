@@ -61,7 +61,8 @@ trap cleanup EXIT
 {
   printf '%s\n' 'BASE_HOST=http://app:5560' 'NEXTAUTH_URL=http://app:5560' 'AUTH_PROVIDER=email'
   printf '%s\n' 'LANGWATCH_CONNECT_DISABLED=true' 'DISABLE_USAGE_STATS=true' 'IS_SAAS=false'
-  printf '%s\n' 'DISABLE_HTTPS_HEADERS=true'
+  printf '%s\n' 'DISABLE_HTTPS_HEADERS=true' 'ENVIRONMENT=production'
+  printf '%s\n' 'BLOCK_LOCAL_HTTP_CALLS=true' 'ALLOWED_PROXY_HOSTS=app:5560,private-model' 'LANGEVALS_ALLOWED_PROXY_HOSTS=app'
   for key in NEXTAUTH_SECRET CREDENTIALS_SECRET API_TOKEN_JWT_SECRET LW_VIRTUAL_KEY_PEPPER \
     LW_GATEWAY_INTERNAL_SECRET LW_GATEWAY_JWT_SECRET LANGWATCH_NLP_INTERNAL_SECRET LANGY_INTERNAL_SECRET; do
     printf '%s=%s\n' "$key" "$(openssl rand -hex 32)"
@@ -73,6 +74,9 @@ services:
   app:
     ports: !reset []
     env_file: !override ["${SMOKE_ENV:?}"]
+    networks:
+      default:
+        aliases: [private-model]
   workers:
     env_file: !override ["${SMOKE_ENV:?}"]
   langwatch_nlp:
@@ -104,8 +108,16 @@ YAML
   .services.app.volumes == .services.workers.volumes and
   .services.app.environment.LANGWATCH_CONNECT_DISABLED == "true" and
   .services.workers.environment.LANGWATCH_CONNECT_DISABLED == "true" and
+  .services.langevals.environment.BLOCK_LOCAL_HTTP_CALLS == "true" and
+  .services.langevals.environment.ALLOWED_PROXY_HOSTS == "app" and
+  (.services.langevals.environment | has("CREDENTIALS_SECRET") | not) and
+  .services.langwatch_nlp.environment.ALLOWED_PROXY_HOSTS == "app:5560,private-model" and
+  (.services.app.networks.default.aliases | index("private-model") != null) and
   .services.langwatch_nlp.command == ["nlpgo"] and
-  .services.langwatch_nlp.environment.SERVER_ADDR == ":5561"
+  .services.langwatch_nlp.environment.SERVER_ADDR == ":5561" and
+  .services.langwatch_nlp.environment.LANGWATCH_ENDPOINT == "http://app:5560" and
+  .services.langwatch_nlp.environment.BLOCK_LOCAL_HTTP_CALLS == "true" and
+  .services.langwatch_nlp.environment.LANGWATCH_PRIVATE_ENDPOINTS_SIGNING_KEY == ""
 ' >/dev/null
 "${compose[@]}" config --images >"$scratch/images.txt"
 if "$plan_only"; then
@@ -138,6 +150,27 @@ wait_http workers http://127.0.0.1:2999/readyz 600
 wait_http app http://127.0.0.1:5560/readyz 300
 wait_http app http://langwatch_nlp:5561/healthz 90
 wait_http app http://langevals:5562/healthcheck 90
+# A shell fallback can return 200 HTML for a missing script. Compare the served bytes as well.
+"${compose[@]}" exec -T app node --input-type=module - <<'JS' >"$scratch/editor-assets.txt"
+import { strict as assert } from "node:assert";
+import { readFile, readdir } from "node:fs/promises";
+const root = "/app/apps/ui/dist/client/assets";
+const folders = (await readdir(root)).filter(name => /^monaco-\d/.test(name));
+assert.equal(folders.length, 1);
+const dir = folders[0] + "/vs";
+const workers = await readdir(root + "/" + dir + "/assets");
+for (const kind of ["editor", "json"]) {
+  assert(workers.some(name => name.startsWith(kind + ".worker-")));
+}
+for (const file of ["loader.js", "editor/editor.main.js", "editor/editor.main.css", ...workers.map(name => "assets/" + name)]) {
+  const path = "/" + dir + "/" + file;
+  const response = await fetch("http://127.0.0.1:5560/assets" + path, { redirect: "error" });
+  assert.equal(response.status, 200, path);
+  assert.match(response.headers.get("content-type") ?? "", file.endsWith(".css") ? /text\/css/ : /javascript/);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), await readFile(root + path), path);
+  console.log(path);
+}
+JS
 "${compose[@]}" exec -T app curl -fsSL --max-time 15 -D - -o /dev/null http://app:5560/ \
   | tr -d '\r' | grep -Ei '^(Content-Security-Policy|Strict-Transport-Security):' >"$scratch/http-headers.txt"
 grep -qi '^Content-Security-Policy:' "$scratch/http-headers.txt"
@@ -190,16 +223,24 @@ jq -e '(.status == "processed") and (.passed == true)' "$scratch/evaluation.json
   http://langevals:5562/langevals/exact_match/evaluate >"$scratch/langevals.json"
 jq -e 'map(.passed) == [true, false]' "$scratch/langevals.json" >/dev/null
 
-cat >"$scratch/nlp.json" <<'JSON'
-{"type":"execute_flow","payload":{"trace_id":"offline-service-smoke","origin":"workflow","inputs":[{}],"workflow":{
-  "workflow_id":"fixture","api_key":"fixture","spec_version":"1.3","name":"Offline workflow","icon":"","description":"","version":"1","template_adapter":"default","state":{},
+# The evaluator runs through NLP -> app -> LangEvals using the seeded project's key.
+# The workflow exports its own spans. Keep the two-span OTLP fixture separate.
+workflow_trace_id=$(openssl rand -hex 16)
+jq --arg key "$smoke_key" --arg trace "$workflow_trace_id" \
+  '.payload.workflow.api_key = $key | .payload.trace_id = $trace' >"$scratch/nlp.json" <<'JSON'
+{"type":"execute_flow","payload":{"origin":"workflow","inputs":[{}],"workflow":{
+  "workflow_id":"fixture","spec_version":"1.3","name":"Offline workflow","icon":"","description":"","version":"1","template_adapter":"default","state":{},
   "nodes":[
-    {"id":"entry","type":"entry","data":{"outputs":[{"identifier":"text","type":"str"}],"dataset":{"inline":{"records":{"text":["langwatch"]}}},"entry_selection":0,"train_size":1.0,"test_size":0.0,"seed":1}},
-    {"id":"uppercase","type":"code","data":{"parameters":[{"identifier":"code","type":"code","value":"import langwatch\n\ndef execute(text):\n    return {'answer': text.upper()}\n"}],"inputs":[{"identifier":"text","type":"str"}],"outputs":[{"identifier":"answer","type":"str"}]}},
-    {"id":"end","type":"end","data":{"inputs":[{"identifier":"answer","type":"str"}]}}
+    {"id":"entry","type":"entry","data":{"outputs":[{"identifier":"text","type":"str"},{"identifier":"expected","type":"str"}],"dataset":{"inline":{"records":{"text":["langwatch"],"expected":["LANGWATCH"]}}},"entry_selection":0,"train_size":1.0,"test_size":0.0,"seed":1}},
+    {"id":"uppercase","type":"code","data":{"parameters":[{"identifier":"code","type":"code","value":"import langwatch\nimport urllib.request\n\ndef execute(text):\n    with urllib.request.urlopen('http://app:5560/readyz', timeout=5) as response:\n        return {'answer': text.upper() if response.status == 200 else 'unavailable'}\n"}],"inputs":[{"identifier":"text","type":"str"}],"outputs":[{"identifier":"answer","type":"str"}]}},
+    {"id":"match","type":"evaluator","data":{"evaluator":"langevals/exact_match","inputs":[{"identifier":"output","type":"str"},{"identifier":"expected_output","type":"str"}],"outputs":[{"identifier":"passed","type":"bool"}]}},
+    {"id":"end","type":"end","data":{"inputs":[{"identifier":"answer","type":"str"},{"identifier":"passed","type":"bool"}]}}
   ],"edges":[
     {"id":"in-text","source":"entry","sourceHandle":"outputs.text","target":"uppercase","targetHandle":"inputs.text","type":"default"},
-    {"id":"out-answer","source":"uppercase","sourceHandle":"outputs.answer","target":"end","targetHandle":"inputs.answer","type":"default"}
+    {"id":"out-answer","source":"uppercase","sourceHandle":"outputs.answer","target":"end","targetHandle":"inputs.answer","type":"default"},
+    {"id":"actual","source":"uppercase","sourceHandle":"outputs.answer","target":"match","targetHandle":"inputs.output","type":"default"},
+    {"id":"expected","source":"entry","sourceHandle":"outputs.expected","target":"match","targetHandle":"inputs.expected_output","type":"default"},
+    {"id":"matched","source":"match","sourceHandle":"outputs.passed","target":"end","targetHandle":"inputs.passed","type":"default"}
   ]
 }}}
 JSON
@@ -208,11 +249,16 @@ nlp_code=$("${compose[@]}" exec -T app curl -sS --max-time 15 -o /dev/null -w '%
   <"$scratch/nlp.json")
 [[ $nlp_code == 401 ]]
 nlp_secret=$(sed -n 's/^LANGWATCH_NLP_INTERNAL_SECRET=//p' "$SMOKE_ENV")
-"${compose[@]}" exec -T app curl -fsS --max-time 30 -H 'Content-Type: application/json' \
+"${compose[@]}" exec -T app curl -fsS --max-time 90 -H 'Content-Type: application/json' \
   -H 'X-LangWatch-Origin: workflow' -H "X-LangWatch-NLP-Secret: $nlp_secret" \
   --data-binary @- http://langwatch_nlp:5561/go/studio/execute_sync \
   <"$scratch/nlp.json" >"$scratch/nlp-response.json"
-jq -e '(.status == "success") and (.result.answer == "LANGWATCH")' "$scratch/nlp-response.json" >/dev/null
+jq -e --arg trace "$workflow_trace_id" \
+  '.trace_id == $trace and .status == "success" and .result.answer == "LANGWATCH" and .result.passed == true' \
+  "$scratch/nlp-response.json" >/dev/null
+
+"${compose[@]}" exec -T app node --input-type=module - \
+  <"$here/private-model-smoke.mjs" >"$scratch/private-model.txt"
 
 "${compose[@]}" exec -T langwatch_nlp /usr/bin/python3.11 - <<'PY' >"$scratch/nlp-models.txt"
 import json
@@ -225,10 +271,12 @@ print('NLP packaged model catalogue passed')
 PY
 
 "${compose[@]}" exec -T langevals python - <<'PY' >"$scratch/langevals-tokenizers.txt"
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
 import tiktoken
+assert find_spec('ipykernel') is None, 'LangEvals preload installed the development dependencies'
 catalog = Path(os.environ['LANGWATCH_MODEL_PRICING_DIR'])
 for filename in ['model-catalog.json', 'model-catalog.overlay.json']:
     assert isinstance(json.loads((catalog / filename).read_text()), (dict, list))
@@ -237,18 +285,22 @@ for name in tiktoken.list_encoding_names():
     print(name)
 PY
 
-"${compose[@]}" exec -T app node -e '
+"${compose[@]}" exec -T app node - >"$scratch/app-tokenizers.txt" <<'JS'
   const fs = require("node:fs"); const assert = require("node:assert/strict");
   for (const name of ["vocab.bpe", "encoder.json", "o200k_base.tiktoken", "cl100k_base.tiktoken", "r50k_base.tiktoken", "p50k_base.tiktoken"]) {
     assert(fs.statSync(`${process.env.TIKTOKENS_PATH}/${name}`).size > 0, name);
   }
-' >"$scratch/app-tokenizers.txt"
+JS
 
 "${compose[@]}" exec -T clickhouse clickhouse-client --password "$CLICKHOUSE_PASSWORD" --database langwatch \
   --query "SELECT version(), (SELECT max(version_id) FROM goose_db_version), count() FROM stored_spans WHERE TraceId = '$trace_id'" \
   >"$scratch/clickhouse.tsv"
 latest_migration=$(find packages/clickhouse-migrations/migrations -name '*.sql' -printf '%f\n' | sort | tail -1)
 latest_version=$((10#${latest_migration%%_*}))
-awk -v version="$latest_version" '$2 == version && $3 == 2 {ok=1} END {exit !ok}' "$scratch/clickhouse.tsv"
+if ! awk -v version="$latest_version" '$2 == version && $3 == 2 {ok=1} END {exit !ok}' "$scratch/clickhouse.tsv"; then
+  echo "Expected Goose $latest_version and exactly two spans for the OTLP fixture, got:" >&2
+  cat "$scratch/clickhouse.tsv" >&2
+  exit 1
+fi
 
-echo 'PASS: isolated Compose, API and worker ready, trace ingestion/readback, evaluation, NLP code workflow, model catalogs, tokenizer caches, ClickHouse migrations, and egress blocked.'
+echo 'PASS: isolated Compose, API and worker ready, offline editor assets, trace ingestion/readback, evaluation, NLP code workflow and evaluator callback, private model access and isolation, model catalogs, tokenizer caches, ClickHouse migrations, and egress blocked.'

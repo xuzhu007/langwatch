@@ -117,7 +117,8 @@ describe.skipIf(!stores)("given a refusal that knows its next step on the live a
       },
     });
     key = `${API_KEY_PREFIX}${lookupId}_${secret}`;
-    api = await bootLiveApi({});
+    // The plan gate applies to subscriptions. This fork's self-hosted plan includes the API.
+    api = await bootLiveApi({ environment: { IS_SAAS: "true" } });
   }, 240_000);
 
   afterAll(async () => {

@@ -154,6 +154,8 @@ func fixture(t *testing.T, passing bool) (string, Lists) {
 		"specs/inert.feature":                "Feature: Inert\n  @unimplemented\n  Scenario: Parked\n  Scenario: Untagged\n",
 		"specs/partial.feature":              "Feature: Partial\n  @unit\n  Scenario: Partial bound\n  Scenario: Partial untagged\n",
 		"packages/p/specs/empty.feature":     "Feature: Empty\n",
+		"apps/docs/specs/page.feature":       "@unit\nFeature: Page\n  Scenario: Bound in app\n",
+		"apps/docs/page.test.ts":             "// @scenario Bound in app\nit(\"renders\", () => {});\n",
 		"packages/p/src/a.test.ts":           "/** @scenario \"Bound in TS\" */\nit(\"x\", () => {});\n/** @scenario Legacy bound */\ntest(\"y\");\n/** @scenario Partial bound */\nvoid it(\"z\");\n",
 		"dev/scripts/__tests__/a.bats":       "# @scenario \"Bound in bats\"\n\n@test \"x\" {\n}\n",
 		"charts/langwatch/tests/a.sh":        "# @scenario 'Bound in shell'\ntest_it() {\n}\n",
@@ -198,12 +200,13 @@ func TestFixturePasses(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q\n%s", code, errOut, out)
 	}
 	for _, want := range []string{
-		"Enforced: 4 file(s) · Legacy: 1 file(s) · Inert: 1 file(s)",
+		"Enforced: 5 file(s) · Legacy: 1 file(s) · Inert: 1 file(s)",
+		"▸ apps/docs/specs/page.feature\n  1/1 scenarios bound\n  ✓ all bound",
 		"▸ specs/bound.feature\n  5/5 scenarios bound\n  ✓ all bound",
 		"  1/1 tagged scenario(s) bound · 1 scenario(s) untagged and unmeasured",
 		"  0 of 2 scenario(s) enforced — 1 @unimplemented, the rest untagged",
 		"  · specs/legacy.feature  1/2 bound, 1 unbound",
-		"OK: 6 enforced scenario(s) bound across 4 file(s).",
+		"OK: 7 enforced scenario(s) bound across 5 file(s).",
 		"1 partially-tagged file(s) exempted via LEGACY_PARTIAL — 1 scenario(s) untagged",
 	} {
 		if !strings.Contains(out, want) {

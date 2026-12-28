@@ -16,6 +16,7 @@ import { entryCoreChunkGroup, hostMountsChunkGroup } from "./vite/entry-core-chu
 import { HAVEN_SLUG_ENV, havenOrb } from "./vite/haven-orb";
 import { havenHmrGate } from "./vite/havenHmrGate";
 import { mailPreview } from "./vite/mail-preview";
+import { monacoAssets } from "./vite/monaco-assets";
 import { publicConfigPages } from "./vite/public-config-from-api";
 import { pushServiceWorker } from "./vite/push-service-worker";
 import { rootDiscoveryProxyPattern } from "./vite/root-discovery-proxy";
@@ -298,6 +299,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
       designSystemStorybook({ appPort: FRONTEND_PORT }),
       mailPreview({ appPort: FRONTEND_PORT }),
       workspaceSourcePlugin(),
+      monacoAssets(),
       pushServiceWorker(),
       shikiReachGuard(),
       chunkImportRetry({ repoRoot }),
@@ -307,7 +309,8 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
       // (@langwatch/langy): zod v3 instanceof-checks its own classes (e.g.
       // z.record's key/value overload detection), so a second physical copy
       // resolved from a package's own node_modules silently mis-parses.
-      dedupe: ["zod"],
+      // All lazy React editors must share the loader configured by the shell.
+      dedupe: ["zod", "@monaco-editor/loader"],
     },
     define: {
       // Literal replacements for process.env references in browser code.
@@ -328,7 +331,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
       // ./vite/shiki-prebundle so one value is what the config and its guard
       // both read.
       // The React Compiler's output imports its runtime; prebundled up front, not found mid-page.
-      include: [...SHIKI_PREBUNDLE_INCLUDE, "react/compiler-runtime"],
+      include: [...SHIKI_PREBUNDLE_INCLUDE, "react/compiler-runtime", "@monaco-editor/loader"],
     },
     build: {
       outDir: "dist/client",

@@ -99,6 +99,8 @@ jobs:
               - '.github/workflows/codeql.yml'
             codeql-python:
               - '.github/workflows/codeql.yml'
+              - '.github/workflows/langevals-ci.yml'
+              - '.github/workflows/sdk-python-ci.yml'
 
       # Emitted as a matrix rather than as two `if`s on a fixed matrix, because
       # a skipped matrix leg still reports a result CodeQL's own tooling reads

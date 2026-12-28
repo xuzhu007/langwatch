@@ -90,7 +90,9 @@ async function harness(tripwireOn: boolean, { kind = "application" }: { kind?: s
         findById: (id) => Promise.resolve({ id, kind } as Project),
       }),
       plans: createApiFixture<EntitlementApi>(),
-      traces: createApiFixture<TraceApi>(),
+      traces: createApiFixture<TraceApi>({
+        findProjectsHoldingRemovedTraces: () => Promise.resolve([]),
+      }),
       retention: createApiFixture<DataRetentionApi>({
         getPlatformDefaultRetentionDays: () => 30,
       }),
@@ -106,6 +108,7 @@ async function harness(tripwireOn: boolean, { kind = "application" }: { kind?: s
         postgresHost: void 0,
         accessModelMode: void 0,
         sqlSingleNode: void 0,
+        skipLwqlProvision: false,
         clickhouseCluster: void 0,
         installMethod: void 0,
         aggregateMaxMembers: void 0,

@@ -1,11 +1,12 @@
 /**
- * Every LangWatchQL door reaches the one placement gate, and a routed project's key-map row is
- * written through the LangWatchQL admin target only (ADR-200).
- * Spec: specs/lwql/isolation.feature
+ * LangWatchQL placement, provisioning and key-map writes through the admin target (ADR-200).
+ * Spec: specs/lwql/isolation.feature, specs/lwql/api.feature
+ * Spec: modules/dashboard/specs/dashboards-telemetry.feature
  * @vitest-environment node
  */
 import type { LangWatchQLKeyReach } from "@langwatch/analytics-contract";
 import type { AuthzApi } from "@langwatch/authz-contract";
+import { parseProcessConfig } from "@langwatch/config";
 import {
   PLATFORM_DEFAULT_DATA_PRIVACY,
   type DataPrivacyApi,
@@ -14,11 +15,15 @@ import type { DataRetentionApi } from "@langwatch/data-retention-contract";
 import type { EntitlementApi } from "@langwatch/entitlement-contract";
 import type { FeatureFlagApi } from "@langwatch/feature-flag-contract";
 import type { InstantEvalApi } from "@langwatch/instant-eval-contract";
+import {
+  createRecordingMeterProvider,
+  type RecordingMeterProvider,
+} from "@langwatch/observability/metrics/testing";
 import { resolveRequestBound } from "@langwatch/plans";
 import type { Project, ProjectApi } from "@langwatch/project-contract";
 import { createApiFixture } from "@langwatch/test-harness/api-fixture";
 import type { TraceApi } from "@langwatch/trace-contract";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AnalyticsSessionsRepository } from "../../repositories/analytics-sessions.repository.ts";
 import type { ClickHouseAdminStatements } from "../../repositories/langwatch-ql-provisioning.repository.ts";
@@ -95,7 +100,25 @@ const ROUTED_ORIGIN = `http://${ROUTED}.memory.invalid:8123`;
  * `project-shared` on the LangWatchQL server, whose access model is answered provisioned. A
  * private server's answer is held only when `routedAnswer` names it; otherwise it is probed.
  */
-async function appOver({ routedAnswer }: { routedAnswer?: "provisioned" } = {}) {
+async function appOver({
+  routedAnswer,
+  routedPrivately = false,
+  withProvisioning = false,
+  environment = {},
+}: {
+  routedAnswer?: "provisioned";
+  /** Sends `project-routed` to its own ClickHouse through the router, signing in as its reader. */
+  routedPrivately?: boolean;
+  withProvisioning?: boolean;
+  environment?: Readonly<Record<string, string>>;
+} = {}) {
+  const database = vi.fn((): never => {
+    throw new Error("opening the provisioning database requires DBA privileges");
+  });
+  const config = parseProcessConfig({
+    owners: [{ name: "analytics", config: AnalyticsModule.config }],
+    environment: { BASE_HOST: "https://app.langwatch.test", ...environment },
+  });
   const inserts: Parameters<ClickHouseAdminStatements["insert"]>[0][] = [];
   const admin: ClickHouseAdminStatements = {
     command: () => Promise.resolve(),
@@ -112,7 +135,7 @@ async function appOver({ routedAnswer }: { routedAnswer?: "provisioned" } = {}) 
   await memory.lwqlAccessModelAnswer.recordAnswer({ origin: TARGET_ORIGIN, answer: "provisioned" });
   if (routedAnswer) {
     await memory.lwqlAccessModelAnswer.recordAnswer({
-      origin: `private:${ROUTED_ORIGIN}:${ROUTED}`,
+      origin: `private:${ROUTED_ORIGIN}:${ROUTED}:postgres`,
       answer: routedAnswer,
     });
   }
@@ -141,6 +164,7 @@ async function appOver({ routedAnswer }: { routedAnswer?: "provisioned" } = {}) 
       }),
       projects: createApiFixture<ProjectApi>({
         getOrganizationId: () => Promise.resolve(ORGANIZATION_ID),
+        listLwqlKeys: () => Promise.resolve({ projects: [project(SHARED)], next: null }),
         findById: (id) => Promise.resolve([ROUTED, SHARED].includes(id) ? project(id) : null),
         listByOrganization: ({ organizationId, limit }) =>
           Promise.resolve({
@@ -166,6 +190,32 @@ async function appOver({ routedAnswer }: { routedAnswer?: "provisioned" } = {}) 
       }),
       langWatchQl: {
         ...memory.langWatchQl,
+        ...(withProvisioning
+          ? {
+              postgres: {
+                configured: true as const,
+                host: "postgres.test",
+                port: 5432,
+                database: "postgres",
+                schema: "mydb",
+              },
+              database,
+            }
+          : {}),
+        ...(routedPrivately
+          ? {
+              routeTenantSet: ({ tenantIds }: { tenantIds: readonly string[] }) =>
+                Promise.resolve(
+                  tenantIds.includes(ROUTED)
+                    ? {
+                        kind: "private" as const,
+                        organizationId: ORGANIZATION_ID,
+                        url: `${ROUTED_ORIGIN}/langwatch`,
+                      }
+                    : { kind: "shared" as const },
+                ),
+            }
+          : {}),
         admin: {
           configured: true,
           target: { url: "http://clickhouse.test:8123/", database: "langwatch" },
@@ -173,29 +223,15 @@ async function appOver({ routedAnswer }: { routedAnswer?: "provisioned" } = {}) 
         },
       },
     },
-    config: {
-      langwatchQl: {
-        url: void 0,
-        username: void 0,
-        database: void 0,
-        tenantSetting: void 0,
-        postgresHost: void 0,
-        accessModelMode: void 0,
-        sqlSingleNode: void 0,
-        clickhouseCluster: void 0,
-        installMethod: void 0,
-        aggregateMaxMembers: void 0,
-      },
-      tenantAnalyticsConcurrency: 4,
-      publicBaseUrl: "https://app.langwatch.test",
-    },
+    config: config.analytics,
     resources: { own: () => void 0, ownService: () => void 0 },
     secrets: analyticsTestSecrets({
       NEXTAUTH_SECRET: TEST_SESSION_SECRET,
       LWQL_CLICKHOUSE_PASSWORD: "lwql-test-password",
+      ...environment,
     }),
   });
-  return { app, inserts, resolveSession };
+  return { app, inserts, resolveSession, database };
 }
 
 function codeOf(run: Promise<unknown>): Promise<string> {
@@ -309,6 +345,195 @@ describe("AnalyticsModule LangWatchQL doors", () => {
       });
       expect(queryMock).toHaveBeenCalledTimes(5);
     });
+  });
+});
+
+describe("AnalyticsModule LangWatchQL on an organisation's own ClickHouse", () => {
+  const PASSWORD_VARIABLE = `LWQL_PRIVATE_READER_PASSWORD__label__${ORGANIZATION_ID}`;
+
+  async function apiDoorWith(environment: Readonly<Record<string, string>>) {
+    queryMock.mockReset();
+    queryMock.mockResolvedValue({
+      json: async () => ({
+        data: [{ one: 1 }],
+        meta: [{ name: "one", type: "UInt8" }],
+        statistics: { elapsed: 0, rows_read: 1, bytes_read: 1 },
+      }),
+    });
+    const { app } = await appOver({
+      routedAnswer: "provisioned",
+      routedPrivately: true,
+      environment,
+    });
+    return codeOf(app.runLangWatchQLForKey({ reach: keyFor(ROUTED), door: "rest_api", sql: SQL }));
+  }
+
+  /** @scenario "Without its own password a private reader falls back to the key pepper and warns" */
+  it("answers with the reader derived from the key pepper where no password variable is set", async () => {
+    expect(await apiDoorWith({})).toBe("answered");
+  });
+
+  /** @scenario "A blank or doubled private reader password is refused, never derived" */
+  it("refuses the organisation's runs when its password variable is set but empty", async () => {
+    expect(await apiDoorWith({ [PASSWORD_VARIABLE]: "" })).toBe("lwql_unavailable");
+    expect(queryMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("AnalyticsModule LangWatchQL run counter", () => {
+  let metrics: RecordingMeterProvider;
+  const ANSWER = {
+    json: async () => ({
+      data: [{ one: 1 }],
+      meta: [{ name: "one", type: "UInt8" }],
+      statistics: { elapsed: 0, rows_read: 1, bytes_read: 1 },
+    }),
+  };
+  const OVER_MEMORY = Object.assign(
+    new Error(
+      "Code: 241. DB::Exception: Memory limit (for query) exceeded. (MEMORY_LIMIT_EXCEEDED)",
+    ),
+    { code: "241", type: "MEMORY_LIMIT_EXCEEDED" },
+  );
+
+  beforeEach(() => {
+    metrics = createRecordingMeterProvider();
+    metrics.install();
+  });
+
+  afterEach(() => {
+    metrics.uninstall();
+  });
+
+  /** Each door's run for one project, its ClickHouse answering or refusing as `reply` says. */
+  async function countedFor({
+    projectId,
+    reply,
+  }: {
+    projectId: string;
+    reply: "answers" | "exceeds memory";
+  }): Promise<Record<string, unknown>[]> {
+    queryMock.mockReset();
+    if (reply === "answers") queryMock.mockResolvedValue(ANSWER);
+    else queryMock.mockRejectedValue(OVER_MEMORY);
+    const { app } = await appOver({ routedAnswer: "provisioned", routedPrivately: true });
+    const project = { id: projectId, lwqlKey: `lwql-${projectId}` };
+    await codeOf(
+      app.runLangWatchQLForKey({ reach: keyFor(projectId), door: "rest_api", sql: SQL }),
+    );
+    await codeOf(
+      app.executeLangWatchQL({
+        project,
+        protections: PROTECTIONS,
+        sql: SQL,
+        telemetry: { caller: "workbench" },
+      }),
+    );
+    return metrics.recorded
+      .filter(({ instrument }) => instrument === "lwql_queries_total")
+      .map(({ attributes }) => attributes);
+  }
+
+  /** @scenario "Telemetry: a query is counted by the ClickHouse it ran on" */
+  it("counts a run on an organisation's own ClickHouse under target private, at every door", async () => {
+    expect(await countedFor({ projectId: ROUTED, reply: "answers" })).toEqual([
+      { caller: "rest_api", outcome: "ok", target: "private" },
+      { caller: "workbench", outcome: "ok", target: "private" },
+    ]);
+  });
+
+  /** @scenario "Telemetry: a query is counted by the ClickHouse it ran on" */
+  it("counts a memory refusal on an organisation's own ClickHouse under private, never shared", async () => {
+    expect(await countedFor({ projectId: ROUTED, reply: "exceeds memory" })).toEqual([
+      { caller: "rest_api", outcome: "query_memory_exceeded", target: "private" },
+      { caller: "workbench", outcome: "query_memory_exceeded", target: "private" },
+    ]);
+  });
+
+  /** @scenario "Telemetry: a query is counted by the ClickHouse it ran on" */
+  it("counts a statement the policy refuses on an organisation's own ClickHouse under private", async () => {
+    queryMock.mockReset();
+    const { app } = await appOver({ routedAnswer: "provisioned", routedPrivately: true });
+    const refused = "SELECT * FROM system.tables";
+
+    const code = await codeOf(
+      app.runLangWatchQLForKey({ reach: keyFor(ROUTED), door: "rest_api", sql: refused }),
+    );
+
+    expect(code).toMatch(/^lwql_/);
+    expect(queryMock).not.toHaveBeenCalled();
+    expect(
+      metrics.recorded
+        .filter(({ instrument }) => instrument === "lwql_queries_total")
+        .map(({ attributes }) => attributes),
+    ).toEqual([{ caller: "rest_api", outcome: code, target: "private" }]);
+  });
+
+  /** @scenario "Telemetry: a query is counted by the ClickHouse it ran on" */
+  it("counts a run on the shared ClickHouse under target shared", async () => {
+    expect(await countedFor({ projectId: SHARED, reply: "answers" })).toEqual([
+      { caller: "rest_api", outcome: "ok", target: "shared" },
+      { caller: "workbench", outcome: "ok", target: "shared" },
+    ]);
+  });
+
+  /** @scenario "Telemetry: a query is counted by the ClickHouse it ran on" */
+  it("counts a memory refusal on the shared ClickHouse under target shared", async () => {
+    expect(await countedFor({ projectId: SHARED, reply: "exceeds memory" })).toEqual([
+      { caller: "rest_api", outcome: "query_memory_exceeded", target: "shared" },
+      { caller: "workbench", outcome: "query_memory_exceeded", target: "shared" },
+    ]);
+  });
+});
+
+describe("given a worker with both LangWatchQL stores configured", () => {
+  describe.each([
+    { mode: "sql", skip: "true" },
+    { mode: "rendered", skip: "1" },
+  ])("when the operator opts out of $mode provisioning", ({ mode, skip }) => {
+    /** @scenario "The worker honors the LangWatchQL provisioning opt-out without disabling key-map fills" */
+    it("leaves the schema alone and still fills missing project keys", async () => {
+      const { app, database, inserts } = await appOver({
+        withProvisioning: true,
+        environment: {
+          LWQL_ACCESS_MODEL_MODE: mode,
+          LWQL_POSTGRES_READER_PASSWORD: TEST_SESSION_SECRET,
+          SKIP_LWQL_PROVISION: skip,
+        },
+      });
+
+      await app.convergeLwqlAccessModel();
+      expect(await app.findLwqlAppOwnedDrift()).toEqual({
+        clickHouse: [],
+        postgres: [],
+        isKeyMapMissing: false,
+      });
+      await app.convergeLwqlAppOwnedObjects({
+        clickHouse: ["missing_view"],
+        postgres: [],
+        isKeyMapMissing: false,
+      });
+      expect(database).not.toHaveBeenCalled();
+      await expect(app.fillLwqlProjectKeys({ dryRun: false })).resolves.toEqual({
+        inserted: 1,
+        blankKeys: 0,
+      });
+      expect(inserts.flatMap(({ rows }) => rows.map((row) => row.TenantId))).toEqual([SHARED]);
+    });
+  });
+
+  /** @scenario "The worker honors the LangWatchQL provisioning opt-out without disabling key-map fills" */
+  it("still tries to provision a missing SQL access model by default", async () => {
+    const { app } = await appOver({
+      withProvisioning: true,
+      environment: {
+        LWQL_ACCESS_MODEL_MODE: "sql",
+        LWQL_POSTGRES_READER_PASSWORD: TEST_SESSION_SECRET,
+      },
+    });
+    await expect(app.convergeLwqlAccessModel()).rejects.toThrow(
+      "opening the provisioning database requires DBA privileges",
+    );
   });
 });
 

@@ -9,7 +9,16 @@ import { ECHO_AGENT_REPLY } from "./echo-agent";
 import { NO_MODEL_PROVIDER_KEY as NO_KEY } from "./journey.constants";
 
 const BASE_URL = process.env.BASE_URL ?? "http://localhost:5570";
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
+const providerBaseUrl = process.env.LANGWATCH_E2E_OPENAI_BASE_URL?.trim();
+const providerKey = process.env.LANGWATCH_E2E_OPENAI_API_KEY?.trim();
+// Never send the developer's default OpenAI key to an alternate endpoint.
+if (
+  (providerBaseUrl !== undefined || providerKey !== undefined) &&
+  (!providerBaseUrl || !providerKey)
+) {
+  throw new Error("Set LANGWATCH_E2E_OPENAI_BASE_URL and LANGWATCH_E2E_OPENAI_API_KEY together");
+}
+const OPENAI_API_KEY = providerBaseUrl ? providerKey : process.env.OPENAI_API_KEY;
 
 const RUN = Date.now().toString(36);
 const ACCOUNT = {
@@ -148,6 +157,14 @@ test.describe("browser product journey", () => {
         (pickFailure ? `; last click error: ${pickFailure}` : ""),
     ).toBeVisible({ timeout: 30000 });
 
+    if (providerBaseUrl) {
+      const baseUrlField = page.getByLabel("OPENAI_BASE_URL", { exact: true });
+      if (!(await baseUrlField.isVisible())) {
+        await page.getByText("Advanced", { exact: true }).last().click();
+      }
+      await baseUrlField.fill(providerBaseUrl);
+      await expect(baseUrlField).toHaveValue(providerBaseUrl);
+    }
     await keyField.fill(OPENAI_API_KEY ?? "");
     await page
       .getByRole("button", { name: /^save( anyway)?$/i })
@@ -162,7 +179,7 @@ test.describe("browser product journey", () => {
   // @scenario "Creating an HTTP agent pointed at the echo agent"
   test("creates an HTTP agent pointed at the echo agent", async () => {
     await createHttpAgent(AGENT_NAME, echoAgentUrl);
-    await openProjectPage("agents", "Agents");
+    await openProjectPage("agents", "Connected agents");
     await expect(page.getByText(AGENT_NAME).first()).toBeVisible({ timeout: 30000 });
   });
 
@@ -199,17 +216,16 @@ test.describe("browser product journey", () => {
     await page.getByText(/^Trace Level$/).click();
 
     await page.getByRole("button", { name: /select evaluator/i }).click();
-    await page.getByText(EVALUATOR_NAME).first().click();
+    await page.getByRole("button", { name: EVALUATOR_NAME, exact: true }).click();
 
-    // Picking one lands on a Configure step that maps its variables, and the
-    // footer there confirms the choice under the same name as the trigger.
-    await expect(page.getByRole("heading", { name: /configure evaluator/i })).toBeVisible({
+    // The editor shows a generic title until the saved evaluator has loaded.
+    const editor = page.getByRole("dialog");
+    await expect(
+      editor.getByRole("heading", { name: EVALUATOR_NAME, exact: true }).first(),
+    ).toBeVisible({
       timeout: 20000,
     });
-    await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Select Evaluator", exact: true })
-      .click();
+    await editor.getByRole("button", { name: "Select Evaluator", exact: true }).click();
 
     const nameField = page.getByPlaceholder("Enter evaluation name");
     await expect(
@@ -220,7 +236,19 @@ test.describe("browser product journey", () => {
     ).toBeVisible({ timeout: 20000 });
     await nameField.fill(MONITOR_NAME);
 
-    await expect(page.getByText(/this evaluation will run on every/i).first()).toBeVisible();
+    // Simulation traces would be excluded by the application-only default. Adding a
+    // condition exposes that default. Remove it first, then the blank row.
+    await expect(
+      page.getByText("This evaluation will run on every application trace", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Add Precondition", exact: true }).click();
+    const remove = page.getByRole("button", { name: "Remove precondition 1", exact: true });
+    await remove.click();
+    await remove.click();
+    await expect(page.getByRole("button", { name: /^Remove precondition / })).toHaveCount(0);
+    await expect(
+      page.getByText("This evaluation will run on every trace", { exact: true }).first(),
+    ).toBeVisible();
 
     // A refusal here is silent: the button carries aria-disabled rather than the
     // attribute, so a click on it is accepted and drops.
@@ -245,7 +273,7 @@ test.describe("browser product journey", () => {
       `creating the online evaluation was refused without saying so: ${JSON.stringify(refusal)}`,
     ).not.toBeVisible({ timeout: 20000 });
 
-    await openProjectPage("online-evaluations", "Online Evaluations");
+    await openProjectPage("online-evaluations", "Online evaluations");
     await expect(page.getByText(MONITOR_NAME).first()).toBeVisible({ timeout: 30000 });
   });
 
@@ -288,11 +316,15 @@ test.describe("browser product journey", () => {
     test.skip(!OPENAI_API_KEY, NO_KEY);
 
     await visit(`/${projectSlug}/traces`);
-    // Virtual spacers are rows too, so only rows that carry text count.
-    const rows = page.locator("tbody tr").filter({ hasText: /\S/ });
+    // A trace can arrive a minute before its evaluation. Open the drawer only
+    // once the table shows the result, so its initial read includes the evaluation.
+    const rows = page.locator("tbody tr").filter({
+      has: page.getByLabel(/^Select trace /),
+      hasText: EVALUATOR_NAME,
+    });
     const crashed = page.getByRole("heading", { name: /something went wrong/i });
     await expect
-      .poll(() => traceRowCountAfterReload({ rows, crashed }), {
+      .poll(() => traceRowCountOrRefresh({ rows, crashed }), {
         timeout: 240000,
         intervals: [10000],
       })
@@ -301,6 +333,8 @@ test.describe("browser product journey", () => {
     await rows.first().click();
     const evals = page.locator('[data-section="evals"]');
     await expect(evals).toBeVisible({ timeout: 60000 });
+    const collapsed = evals.getByRole("button", { name: /^Evals/i, expanded: false });
+    if (await collapsed.isVisible()) await collapsed.click();
     await expect(evals).toContainText(EVALUATOR_NAME, { timeout: 120000 });
   });
 
@@ -383,7 +417,7 @@ test.describe("browser product journey", () => {
  * confirmation a person goes through.
  */
 async function deleteEveryAgent(): Promise<void> {
-  await openProjectPage("agents", "Agents");
+  await openProjectPage("agents", "Connected agents");
   const actions = page.locator('[aria-label^="Actions for "]');
   const noAgents = page.getByText("No agents yet", { exact: true });
   for (let removed = 0; removed < 10; removed++) {
@@ -640,9 +674,9 @@ async function openPage(path: string, proof: Locator): Promise<void> {
 
 /** Creates an HTTP agent through the drawer a person uses. */
 async function createHttpAgent(name: string, url: string): Promise<void> {
-  await openProjectPage("agents", "Agents");
+  await openProjectPage("agents", "Connected agents");
   await page
-    .getByRole("button", { name: /new agent|create your first agent/i })
+    .getByRole("button", { name: /new connected agent|create your first agent/i })
     .first()
     .click();
   const httpCard = page.getByTestId("agent-type-http");
@@ -846,20 +880,22 @@ async function waitForVerdictReopeningTheRun({
   }
 }
 
-async function traceRowCountAfterReload({
+async function traceRowCountOrRefresh({
   rows,
   crashed,
 }: {
   rows: Locator;
   crashed: Locator;
 }): Promise<number> {
-  await page.reload();
-  if (await crashed.isVisible().catch(() => false)) {
+  if (await crashed.isVisible()) {
     throw new Error(
       "the Trace Explorer crashed into its error boundary (defect D12 in " +
         "dev/docs/plans/e2e-journey-2026-09-04.md: getEffectiveLens returns a fresh " +
         "object on every read, so the table's store subscription never settles)",
     );
   }
-  return rows.count().catch(() => 0);
+  // A reload completes before the trace query. Inspect the previous result first.
+  const count = await rows.count();
+  if (count === 0) await page.reload();
+  return count;
 }

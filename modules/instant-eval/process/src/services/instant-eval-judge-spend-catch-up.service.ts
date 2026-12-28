@@ -11,6 +11,8 @@ import {
 
 /** Rows read per ledger page; a page is copied before the next is read. */
 const LEDGER_PAGE_SIZE = 500;
+// ClickHouse expands each project into a named SQL parameter, independently of the row limit.
+const PROJECT_BATCH_SIZE = 500;
 
 type InstantEvalJudgeSpendCatchUpPeers = Readonly<{
   /** The organization's projects, whose ids are the ledger's tenants. */
@@ -50,21 +52,14 @@ export class InstantEvalJudgeSpendCatchUpService {
     signal?: AbortSignal;
     isDryRun?: boolean;
   }): Promise<InstantEvalJudgeSpendCatchUp> {
-    const tenantIds = await this.peers.listProjectIds({ organizationId });
+    const projectIds = await this.peers.listProjectIds({ organizationId });
+    signal?.throwIfAborted();
     let ledgerRows = 0;
     let ledgerNanoUsd = 0;
     let copied = 0;
     let alreadyHeld = 0;
-    let cursor: string | null = null;
-    do {
-      signal?.throwIfAborted();
-      const page = await this.peers.ledger.listConfirmedSpendByRequestType({
-        tenantIds,
-        requestType: INSTANT_EVAL_REQUEST_TYPE,
-        cursor,
-        limit: LEDGER_PAGE_SIZE,
-      });
-      for (const row of page.rows) {
+    for await (const rows of this.ledgerPages([...new Set(projectIds)], signal)) {
+      for (const row of rows) {
         ledgerRows += 1;
         ledgerNanoUsd += row.costNanoUsd;
         if (isDryRun) continue;
@@ -77,8 +72,25 @@ export class InstantEvalJudgeSpendCatchUpService {
         if (outcome === "copied") copied += 1;
         else alreadyHeld += 1;
       }
-      cursor = page.nextCursor;
-    } while (cursor !== null);
+    }
     return { ledgerRows, ledgerNanoUsd, copied, alreadyHeld };
+  }
+
+  private async *ledgerPages(projectIds: string[], signal?: AbortSignal) {
+    for (let start = 0; start < projectIds.length; start += PROJECT_BATCH_SIZE) {
+      const tenantIds = projectIds.slice(start, start + PROJECT_BATCH_SIZE);
+      let cursor: string | null = null;
+      do {
+        signal?.throwIfAborted();
+        const page = await this.peers.ledger.listConfirmedSpendByRequestType({
+          tenantIds,
+          requestType: INSTANT_EVAL_REQUEST_TYPE,
+          cursor,
+          limit: LEDGER_PAGE_SIZE,
+        });
+        yield page.rows;
+        cursor = page.nextCursor;
+      } while (cursor !== null);
+    }
   }
 }

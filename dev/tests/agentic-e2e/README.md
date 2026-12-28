@@ -25,10 +25,32 @@ down whatever it started.
 
 The journey signs up its own account, so it runs as its own Playwright project
 (`--project=journey`) with no shared storage state, serially, one browser
-context for all thirteen legs. Legs that need a live model provider skip with
-the reason `OPENAI_API_KEY not set` when that variable is absent from the shell
-running the suite: a self-hosted organization gets no provider from the
-environment, so the journey adds one through `/settings/model-providers`.
+context for all thirteen legs. The journey adds a provider through
+`/settings/model-providers`. Without a provider override or `OPENAI_API_KEY`
+in the test runner, the six legs that need a model skip with the reason
+`OPENAI_API_KEY not set`.
+
+For an internal OpenAI-compatible endpoint, set both
+`LANGWATCH_E2E_OPENAI_BASE_URL` (including the API path, such as `/v1`) and
+`LANGWATCH_E2E_OPENAI_API_KEY` in the test runner. The journey enters them in
+the provider form. Supplying just one stops the test before sign-up. The
+default `OPENAI_API_KEY` is used only when neither override is set.
+Use a disposable test credential and an isolated stack. The endpoint must be
+reachable from that stack, allowed by its network policy, and serve the
+configured simulation and judge models with tool calling.
+
+## SSO journeys
+
+Use a disposable test stack with the identity provider simulator, its DNS proof
+server and a trusted HTTPS issuer. Point `BASE_URL`, `DATABASE_URL` and
+`LANGWATCH_IDPSIM_URL` at that stack. For the hosted tests only, set
+`SIGN_UP_DISPOSABLE_EMAILS=allow` on the test server so the simulator's reserved
+`.test` addresses can register. Keep production sign-up policy unchanged.
+
+Run `pnpm exec playwright test --project=sso --grep @saas` in the corresponding
+deployment mode. The suite creates separate organisations with synthetic
+subscriptions and checks that an organisation without one is refused. Run
+`--project=sso --grep @sh-free` on a separate unlicensed self-hosted stack.
 
 ## Quick Start
 

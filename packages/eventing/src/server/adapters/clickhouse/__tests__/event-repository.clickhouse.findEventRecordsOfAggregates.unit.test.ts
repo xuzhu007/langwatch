@@ -6,6 +6,7 @@
 import {
   createEventingRetentionConfiguration,
   EventingClickHouseEventRepository,
+  type EventLogIdIndex,
 } from "@langwatch/eventing/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -26,17 +27,74 @@ function rowOf({ tenantId, aggregateId }: { tenantId: string; aggregateId: strin
   };
 }
 
-function repositoryAnswering(rows: ReturnType<typeof rowOf>[]) {
+function repositoryAnswering(rows: ReturnType<typeof rowOf>[], eventLogIndex?: EventLogIdIndex) {
   const query = vi.fn(async (_request: Record<string, unknown>) => ({
     json: async <Row>(): Promise<Row[]> =>
       rows.flatMap((row): Row[] => [JSON.parse(JSON.stringify(row))]),
   }));
   const resolveClient = vi.fn(async (_tenantId: string) => ({ query, insert: vi.fn() }));
-  const repository = EventingClickHouseEventRepository.create({ resolveClient, retention });
+  const repository = EventingClickHouseEventRepository.create({
+    resolveClient,
+    retention,
+    ...(eventLogIndex ? { eventLogIndex } : {}),
+  });
   return { repository, query, resolveClient };
 }
 
 describe("EventingClickHouseEventRepository.findEventRecordsOfAggregates", () => {
+  describe("given a backfill page with one aggregate per tenant", () => {
+    const aggregates = Array.from({ length: 2000 }, (_, i) => ({
+      tenantId: `user-${i}`,
+      aggregateId: `user-${i}`,
+    }));
+    const request = { aggregates, aggregateType: "user" };
+
+    /** @scenario "A large tenant set reads history within the index query budget" */
+    it("bounds simultaneous index reads and uses the earliest time even on the last tenant", async () => {
+      let pending = 0;
+      let peak = 0;
+      const { repository, query } = repositoryAnswering([], {
+        reader: {
+          targetOf: async () => "shared",
+          indexBounds: async ({ tenantId }) => {
+            pending++;
+            peak = Math.max(peak, pending);
+            await Promise.resolve();
+            pending--;
+            return { n: 1, fromMs: tenantId === "user-1999" ? 100 : 200, toMs: 300 };
+          },
+        },
+        readiness: { isReady: () => true },
+      });
+
+      await repository.findEventRecordsOfAggregates(request);
+
+      expect(peak).toBeLessThanOrEqual(16);
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(query.mock.calls[0]?.[0]).toMatchObject({ query_params: { occurredAtFromMs: 100 } });
+    });
+
+    /** @scenario "A large tenant set reads history within the index query budget" */
+    it("keeps the full history on a miss without probing the remaining groups", async () => {
+      const indexBounds = vi.fn(async ({ tenantId }: { tenantId: string }) => ({
+        n: tenantId === "user-20" ? 0 : 1,
+        fromMs: 200,
+        toMs: 300,
+      }));
+      const { repository, query } = repositoryAnswering([], {
+        reader: { targetOf: async () => "shared", indexBounds },
+        readiness: { isReady: () => true },
+      });
+
+      await repository.findEventRecordsOfAggregates(request);
+
+      expect(indexBounds.mock.calls.length).toBeLessThan(aggregates.length);
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(query.mock.calls[0]?.[0]).toMatchObject({ SKIP_COLD_SCAN_CHECK: true });
+      expect(query.mock.calls[0]?.[0]?.query_params).not.toHaveProperty("occurredAtFromMs");
+    });
+  });
+
   describe("when many aggregates are read in one read", () => {
     /** @scenario "A read of many aggregates asks the event log by tenant set first" */
     it("sends one query filtering the tenant set first and declares that set", async () => {

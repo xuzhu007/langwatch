@@ -2,11 +2,14 @@
 import { describe, expect, it } from "vitest";
 
 import { a2aTargetToDto } from "../rules/gateway-a2a-target.rules.ts";
+import { useA2aTargetDns } from "./support/a2a-target-dns.fixture.ts";
 import {
   a2aTargetBase as base,
   a2aTargetService as service,
   sealedA2aTargetRepository,
 } from "./support/a2a-target.fixture.ts";
+
+useA2aTargetDns();
 
 describe("GatewayA2aTargetService bundle", () => {
   /** @scenario "targets are registered from the control plane" */

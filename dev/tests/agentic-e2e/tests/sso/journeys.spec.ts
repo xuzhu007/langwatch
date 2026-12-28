@@ -8,6 +8,7 @@ import {
   givenAConfirmedLocalAccount,
   givenALiveOidcConnection,
   givenAnAdministratorOwningAnOrganisation,
+  givenHostedEnterpriseOrganisation,
   goLive,
   memberOf,
   proveDomain,
@@ -19,9 +20,7 @@ import {
   trpc,
 } from "./steps.ts";
 
-test.afterAll(async () => {
-  await closeDb();
-});
+test.afterAll(closeDb);
 
 test.describe("SSO journeys @saas", () => {
   /** @scenario A member signs in through the organisation's OIDC connection */
@@ -32,7 +31,8 @@ test.describe("SSO journeys @saas", () => {
     baseURL,
   }) => {
     requireDeploymentMode({ mode: "saas" });
-    const { org, connection } = await givenALiveOidcConnection({ page, request, baseURL });
+    const org = await givenHostedEnterpriseOrganisation({ page, request });
+    const connection = await givenALiveOidcConnection({ page, org, baseURL });
     const email = `member@${org.domain}`;
     await addUser({ request, tenant: TENANT, email });
 
@@ -56,7 +56,7 @@ test.describe("SSO journeys @saas", () => {
     baseURL,
   }) => {
     requireDeploymentMode({ mode: "saas" });
-    const org = await givenAnAdministratorOwningAnOrganisation({ page, request });
+    const org = await givenHostedEnterpriseOrganisation({ page, request });
     const connection = await registerSamlConnection({ page, baseURL, org });
     await proveDomain({ page, org, connection });
     await completeTestSignIn({ page, baseURL, org, connection });
@@ -77,7 +77,7 @@ test.describe("SSO journeys @saas", () => {
     baseURL,
   }) => {
     requireDeploymentMode({ mode: "saas" });
-    const org = await givenAnAdministratorOwningAnOrganisation({ page, request });
+    const org = await givenHostedEnterpriseOrganisation({ page, request });
     const connection = await registerOidcConnection({ page, baseURL, org });
 
     await proveDomain({ page, org, connection });
@@ -107,7 +107,8 @@ test.describe("SSO journeys @saas", () => {
     baseURL,
   }) => {
     requireDeploymentMode({ mode: "saas" });
-    const { org } = await givenALiveOidcConnection({ page, request, baseURL });
+    const org = await givenHostedEnterpriseOrganisation({ page, request });
+    await givenALiveOidcConnection({ page, org, baseURL });
     const email = `newcomer@${org.domain}`;
     await addUser({ request, tenant: TENANT, email });
     expect(await findUserIdByEmail(email)).toBeNull();
@@ -126,10 +127,11 @@ test.describe("SSO journeys @saas", () => {
     baseURL,
   }) => {
     requireDeploymentMode({ mode: "saas" });
-    const { org } = await givenALiveOidcConnection({ page, request, baseURL });
+    const org = await givenHostedEnterpriseOrganisation({ page, request });
     const email = `local@${org.domain}`;
     await addUser({ request, tenant: TENANT, email });
     const localUserId = await givenAConfirmedLocalAccount({ request, email });
+    await givenALiveOidcConnection({ page, org, baseURL });
 
     const member = await signInThroughSso({ browser, baseURL, email });
 
@@ -143,11 +145,24 @@ test.describe("SSO journeys @saas", () => {
     baseURL,
   }) => {
     requireDeploymentMode({ mode: "saas" });
-    const org = await givenAnAdministratorOwningAnOrganisation({ page, request });
+    const org = await givenHostedEnterpriseOrganisation({ page, request });
 
     const connection = await registerOidcConnection({ page, baseURL, org });
 
     expect(connection.connectionId).not.toBe("");
+  });
+
+  /** @scenario A hosted organisation without an Enterprise plan cannot register a connection */
+  test("a hosted organisation without an Enterprise plan cannot register a connection", async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    requireDeploymentMode({ mode: "saas" });
+    const org = await givenAnAdministratorOwningAnOrganisation({ page, request });
+    await expect(registerOidcConnection({ page, baseURL, org })).rejects.toThrow(
+      /ssoSetup\.register refused \(403\).*enterprise_plan_required/,
+    );
   });
 });
 

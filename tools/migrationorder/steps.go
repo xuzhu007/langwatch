@@ -126,11 +126,9 @@ func (r Repo) Steps(ctx context.Context, baseRef string, releasedRefs ...string)
 		}
 		for _, step := range bases {
 			step.Release = releaseOf[id]
-			head, err := reader.read("HEAD", step.Path)
-			if err != nil {
+			if err := reader.matchHead(baseRef, &step); err != nil {
 				return StepInput{}, err
 			}
-			step.HeadPath, step.Head = step.Path, blockAt(head, id, step.wholeFile)
 			if step.Head == "" {
 				if !headSearched {
 					if headDeclared, err = r.declaringFiles(ctx, "HEAD", ids); err != nil {
@@ -192,13 +190,66 @@ func (reader *fileReader) findBlock(ref, id string, declared []declaration) (str
 	return "", "", nil
 }
 
-// blockAt returns id's step call in content, or the whole
-// content when the base declaration was the whole file.
-func blockAt(content, id string, wholeFile bool) string {
-	if wholeFile && content != "" {
-		return content
+// A rules file can export a step id alongside unrelated code. Follow a
+// direct named import to freeze the actual call, retaining the whole-file
+// fallback when the base declaration cannot be resolved.
+func (reader *fileReader) matchHead(baseRef string, step *ReleasedStep) error {
+	head, err := reader.read("HEAD", step.Path)
+	if err != nil {
+		return err
 	}
-	return stepBlock(content, id)
+	step.HeadPath = step.Path
+	if !step.wholeFile {
+		step.Head = stepBlock(head, step.ID)
+		return nil
+	}
+	step.Head = head
+	root, source, ok := strings.Cut(step.Path, "/process/src/")
+	if !ok {
+		return nil
+	}
+	module := path.Join(root, "process/src", path.Base(root)+".module.ts")
+	binding := stepBinding{id: step.ID, source: "./" + source}
+	baseModule, err := reader.read(baseRef, module)
+	if err != nil {
+		return err
+	}
+	call := binding.call(step.Base, baseModule)
+	if call == "" {
+		return nil
+	}
+	headModule, err := reader.read("HEAD", module)
+	if err != nil {
+		return err
+	}
+	step.Path, step.HeadPath = module, module
+	step.Base, step.Head = call, binding.call(head, headModule)
+	step.wholeFile = false
+	return nil
+}
+
+type stepBinding struct{ id, source string }
+
+func (binding stepBinding) call(rules, module string) string {
+	export := regexp.MustCompile(`(?m)^export\s+const\s+([A-Za-z_$][\w$]*)\s*=\s*` + quotedLiteral(binding.id) + `\s*;`)
+	match := export.FindStringSubmatchIndex(rules)
+	if len(match) < 4 || codeDepths(rules)[match[0]] != 0 {
+		return ""
+	}
+	name := rules[match[2]:match[3]]
+	imports := regexp.MustCompile(`(?m)^import\s*\{([^}]*)\}\s*from\s*` + quotedLiteral(binding.source))
+	for _, loc := range imports.FindAllStringSubmatchIndex(module, -1) {
+		if codeDepths(module)[loc[0]] != 0 {
+			continue
+		}
+		for item := range strings.SplitSeq(module[loc[2]:loc[3]], ",") {
+			if strings.TrimSpace(item) == name {
+				property := regexp.MustCompile(`\bid\s*:\s*` + regexp.QuoteMeta(name) + `\s*[,}]`)
+				return stepCallBlock(module, property)
+			}
+		}
+	}
+	return ""
 }
 
 // fileReader reads files at a ref once each. A file the ref's tree does not
@@ -240,21 +291,31 @@ var stepCalls = []string{"defineMigrationStep(", "defineProjectionReplayStep("}
 // stepBlock returns the call declaring id: a step call (stepCalls) whose id
 // property is id, else the id-index fill naming it (idIndexBlock).
 func stepBlock(content, id string) string {
-	if block := stepCallBlock(content, id); block != "" {
+	if block := stepCallBlock(content, idProperty(id)); block != "" {
 		return block
 	}
 	return idIndexBlock(content, id)
 }
 
-// stepCallBlock returns the step call (stepCalls) whose id property is id,
-// found by balanced brackets from the call start; empty when none is.
-func stepCallBlock(content, id string) string {
-	for _, loc := range idProperty(id).FindAllStringIndex(content, -1) {
-		for _, call := range stepCalls {
-			for start := strings.LastIndex(content[:loc[0]], call); start >= 0; start = strings.LastIndex(content[:start], call) {
-				if end := closingParen(content, start+len(call)-1); end > loc[1] {
-					return content[start : end+1]
-				}
+// stepCallBlock finds a step call enclosing a matching id property in code.
+func stepCallBlock(content string, property *regexp.Regexp) string {
+	for _, loc := range property.FindAllStringIndex(content, -1) {
+		if block := enclosingStepCall(content, loc); block != "" {
+			return block
+		}
+	}
+	return ""
+}
+
+func enclosingStepCall(content string, loc []int) string {
+	depths := codeDepths(content)
+	if depths[loc[0]] < 0 {
+		return ""
+	}
+	for _, call := range stepCalls {
+		for start := strings.LastIndex(content[:loc[0]], call); start >= 0; start = strings.LastIndex(content[:start], call) {
+			if end := closingParen(content, start+len(call)-1); depths[start] >= 0 && end >= loc[1] {
+				return content[start : end+1]
 			}
 		}
 	}
@@ -368,8 +429,9 @@ type declaration struct {
 }
 
 // declaringFiles finds the non-test files under StepRoots on ref that hold a
-// step id as a quoted literal, the form defineMigrationStep({ id }) takes, and
-// those naming idIndexMethod, which declares its id without quoting it.
+// step id as a quoted literal outside a comment, the form
+// defineMigrationStep({ id }) takes, and those naming idIndexMethod, which
+// declares its id without quoting it; a doc comment naming a step declares nothing.
 func (r Repo) declaringFiles(ctx context.Context, ref string, ids []string) ([]declaration, error) {
 	quoted, err := r.quotedDeclarations(ctx, ref, ids)
 	if err != nil {
@@ -384,7 +446,8 @@ func (r Repo) declaringFiles(ctx context.Context, ref string, ids []string) ([]d
 	return slices.Compact(found), nil
 }
 
-// quotedDeclarations finds the files on ref holding a step id in any quote style.
+// quotedDeclarations finds the files on ref holding a step id in any quote
+// style on a line that is not a comment.
 func (r Repo) quotedDeclarations(ctx context.Context, ref string, ids []string) ([]declaration, error) {
 	var patterns []string
 	for _, id := range ids {
@@ -398,9 +461,7 @@ func (r Repo) quotedDeclarations(ctx context.Context, ref string, ids []string) 
 	}
 	var found []declaration
 	for _, line := range lines {
-		if d, ok := parseDeclaration(ref, line); ok {
-			found = append(found, d)
-		}
+		found = append(found, parseDeclarations(ref, line, ids)...)
 	}
 	return found, nil
 }
@@ -414,21 +475,21 @@ func (r Repo) idIndexDeclarations(ctx context.Context, ref string, ids []string)
 	}
 	var found []declaration
 	for _, line := range lines {
-		d, ok := parseDeclaration(ref, line)
+		file, _, ok := splitGrepLine(ref, line)
 		if !ok {
 			continue
 		}
 		for _, id := range ids {
-			found = append(found, declaration{id: id, path: d.path})
+			found = append(found, declaration{id: id, path: file})
 		}
 	}
 	return found, nil
 }
 
-// grep returns `git grep -o` lines for the fixed patterns under StepRoots
-// on ref; no match is no lines, not an error.
+// grep returns `git grep` lines for the fixed patterns under StepRoots on
+// ref; no match is no lines, not an error.
 func (r Repo) grep(ctx context.Context, ref string, patterns []string) ([]string, error) {
-	args := []string{"grep", "-o", "-F", "--full-name"}
+	args := []string{"grep", "-F", "--full-name"}
 	for _, pattern := range patterns {
 		args = append(args, "-e", pattern)
 	}
@@ -442,16 +503,42 @@ func (r Repo) grep(ctx context.Context, ref string, patterns []string) ([]string
 	return lines(out), nil
 }
 
-// parseDeclaration reads one `git grep -o` line, <ref>:<path>:<quoted id>,
-// skipping test files, which may name a step without declaring it.
-func parseDeclaration(ref, line string) (declaration, bool) {
+// splitGrepLine reads one `git grep` line, <ref>:<path>:<content>, skipping
+// test files, which may name a step without declaring it.
+func splitGrepLine(ref, line string) (file, content string, ok bool) {
 	rest, ok := strings.CutPrefix(line, ref+":")
 	if !ok {
-		return declaration{}, false
+		return "", "", false
 	}
-	file, match, ok := strings.Cut(rest, ":")
+	file, content, ok = strings.Cut(rest, ":")
 	if !ok || strings.Contains(file, "/__tests__/") || strings.Contains(file, ".test.") {
-		return declaration{}, false
+		return "", "", false
 	}
-	return declaration{id: strings.Trim(match, "\"'`"), path: file}, true
+	return file, content, true
+}
+
+// parseDeclarations reads one `git grep` line into the step ids it quotes,
+// skipping test files and comment lines.
+func parseDeclarations(ref, line string, ids []string) []declaration {
+	file, content, ok := splitGrepLine(ref, line)
+	if !ok || isCommentLine(content) {
+		return nil
+	}
+	var found []declaration
+	for _, id := range ids {
+		for _, quote := range []string{`"`, `'`, "`"} {
+			if strings.Contains(content, quote+id+quote) {
+				found = append(found, declaration{id: id, path: file})
+				break
+			}
+		}
+	}
+	return found
+}
+
+// isCommentLine reports whether a source line is a line or block comment.
+func isCommentLine(content string) bool {
+	trimmed := strings.TrimSpace(content)
+	return strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") ||
+		strings.HasPrefix(trimmed, "*")
 }
